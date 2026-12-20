@@ -1,38 +1,28 @@
-/**
- * KinoMind AI
- * Version: 1.1.0-beta
- * Local Edition
- *
- * Lampa.mx plugin
- * Ollama + BGE-M3 + SQLite
- * KinoMind Bridge support
- *
- * Repository:
- * https://github.com/ulman2038-dot/KinoMind-AI
- */
-
 (function () {
     'use strict';
 
-    if (window.kinomind_plugin_loaded) {
-        return;
-    }
+    if (window.kinomind_plugin_loaded) return;
 
     window.kinomind_plugin_loaded = true;
 
-    /* ==========================================
-       CONFIGURATION
-    ========================================== */
+    function detectServer() {
+        var location = window.location;
+
+        if (
+            location.port === '8090' &&
+            location.pathname.indexOf('/lampa') === 0
+        ) {
+            return location.origin;
+        }
+
+        return 'http://127.0.0.1:8090';
+    }
 
     var PLUGIN = {
         name: 'KinoMind AI',
-        version: '1.1.0-beta',
-        prefix: 'kinomind_',
+        version: '1.1.1-beta',
         server: 'http://192.168.0.27:8090',
-        bridgeVersion: '1.1.0',
-
-        repository:
-            'https://github.com/ulman2038-dot/KinoMind-AI',
+        prefix: 'kinomind_',
 
         connection: {
             mode: 'local',
@@ -41,409 +31,348 @@
         }
     };
 
-    var STATE = {
-        initialized: false,
-        loading: false,
-        currentRequest: null,
-        lastQuery: '',
-        lastResults: [],
-        lastStatus: null,
-        lastError: '',
-        menuInstalled: false,
-        settingsInstalled: false
-    };
+    var started = false;
+    var loading = false;
+    var activeRequest = null;
+    var requestId = 0;
+    var lastQuery = '';
+    var lastResults = null;
 
-    /* ==========================================
-       LOGGING
-    ========================================== */
+    var ICON =
+        '<svg xmlns="http://www.w3.org/2000/svg" ' +
+        'viewBox="0 0 48 48" fill="none">' +
+        '<path d="M22 3L27 17L41 22L27 27L22 41L17 27L3 22L17 17Z" ' +
+        'stroke="currentColor" stroke-width="3" ' +
+        'stroke-linecap="round" stroke-linejoin="round"/>' +
+        '<path d="M38 2L40 8L46 10L40 12L38 18L36 12L30 10L36 8Z" ' +
+        'fill="currentColor"/>' +
+        '<path d="M38 30L40 36L46 38L40 40L38 46L36 40L30 38L36 36Z" ' +
+        'fill="currentColor"/>' +
+        '</svg>';
 
-    function log(message, data) {
-        if (!window.console) {
-            return;
-        }
+    var STYLE =
+        '.kinomind-menu .menu__ico svg{' +
+            'width:100%;' +
+            'height:100%;' +
+        '}' +
 
-        if (typeof data !== 'undefined') {
-            console.log(
-                '[KinoMind AI]',
-                message,
-                data
-            );
-        } else {
-            console.log(
-                '[KinoMind AI]',
-                message
-            );
-        }
-    }
+        '.kinomind-menu .menu__ico{' +
+            'color:#a78bfa;' +
+        '}' +
 
-    function logError(message, data) {
-        if (window.console) {
-            console.error(
-                '[KinoMind AI]',
-                message,
-                data || ''
-            );
-        }
-    }
+        '.kinomind-menu.focus .menu__ico{' +
+            'color:inherit;' +
+        '}' +
 
-    /* ==========================================
-       STORAGE
-    ========================================== */
+        '.kinomind-loader{' +
+            'position:fixed;' +
+            'top:0;' +
+            'left:0;' +
+            'right:0;' +
+            'bottom:0;' +
+            'z-index:99999;' +
+            'display:flex;' +
+            'align-items:center;' +
+            'justify-content:center;' +
+            'flex-direction:column;' +
+            'background:rgba(10,10,20,.88);' +
+            'pointer-events:none;' +
+        '}' +
+
+        '.kinomind-loader__icon{' +
+            'width:5em;' +
+            'height:5em;' +
+            'color:#a78bfa;' +
+            'animation:kinomind-pulse 1.8s ease-in-out infinite;' +
+        '}' +
+
+        '.kinomind-loader__title{' +
+            'margin-top:1em;' +
+            'font-size:1.6em;' +
+            'font-weight:600;' +
+            'color:#fff;' +
+        '}' +
+
+        '.kinomind-loader__text{' +
+            'margin-top:.7em;' +
+            'font-size:1em;' +
+            'color:rgba(255,255,255,.7);' +
+        '}' +
+
+        '.kinomind-loader__line{' +
+            'width:18em;' +
+            'height:.25em;' +
+            'background:rgba(255,255,255,.15);' +
+            'border-radius:1em;' +
+            'overflow:hidden;' +
+            'margin-top:1.5em;' +
+        '}' +
+
+        '.kinomind-loader__progress{' +
+            'width:35%;' +
+            'height:100%;' +
+            'background:#a78bfa;' +
+            'border-radius:1em;' +
+            'animation:kinomind-progress 1.5s ease-in-out infinite;' +
+        '}' +
+
+        '@keyframes kinomind-pulse{' +
+            '0%,100%{transform:scale(1);opacity:.65;}' +
+            '50%{transform:scale(1.2);opacity:1;}' +
+        '}' +
+
+        '@keyframes kinomind-progress{' +
+            '0%{transform:translateX(-100%);}' +
+            '100%{transform:translateX(300%);}' +
+        '}' +
+
+        '.kinomind-ai-button{' +
+            'display:inline-flex;' +
+            'align-items:center;' +
+            'justify-content:center;' +
+        '}' +
+
+        '.kinomind-ai-button svg{' +
+            'width:1.4em;' +
+            'height:1.4em;' +
+            'margin-right:.4em;' +
+        '}';
+
+    /* ==============================
+       ХРАНИЛИЩЕ
+    ============================== */
 
     function get(key, fallback) {
-        try {
-            return Lampa.Storage.get(
-                PLUGIN.prefix + key,
-                fallback
-            );
-        } catch (e) {
-            return fallback;
-        }
+        return Lampa.Storage.get(
+            PLUGIN.prefix + key,
+            fallback
+        );
     }
 
     function set(key, value) {
-        try {
-            Lampa.Storage.set(
-                PLUGIN.prefix + key,
-                value
-            );
-        } catch (e) {
-            logError('Ошибка сохранения настроек', e);
-        }
+        Lampa.Storage.set(
+            PLUGIN.prefix + key,
+            value
+        );
     }
 
-    function getArray(key) {
+    function getList(key) {
         var value = get(key, []);
 
-        return Array.isArray(value)
-            ? value
-            : [];
+        return Array.isArray(value) ? value : [];
     }
 
-    function enabled(key, fallback) {
-        var value = get(key, fallback);
-
-        return (
-            value === true ||
-            value === 'true' ||
-            value === 1 ||
-            value === '1'
-        );
-    }
-
-    /* ==========================================
-       HELPERS
-    ========================================== */
-
-    function escapeHTML(value) {
-        return String(value == null ? '' : value)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#039;');
-    }
-
-    function truncate(value, length) {
-        value = String(value || '');
-
-        return value.length > length
-            ? value.substring(0, length) + '…'
-            : value;
-    }
-
-    function notify(message) {
-        if (
-            window.Lampa &&
-            Lampa.Noty &&
-            Lampa.Noty.show
-        ) {
-            Lampa.Noty.show(
-                escapeHTML(message)
-            );
-        }
-
-        log(message);
-    }
-
-    function controller() {
-        try {
-            return Lampa.Controller.enabled();
-        } catch (e) {
-            return 'content';
-        }
-    }
-
-    function restoreController(name) {
-        try {
-            Lampa.Controller.toggle(
-                name || 'content'
-            );
-        } catch (e) {
-            logError(
-                'Ошибка восстановления контроллера',
-                e
-            );
-        }
-    }
-
-    function select(title, items, callback, back) {
-        var previous = controller();
-
-        if (!items || !items.length) {
-            notify('Список пуст');
-            return;
-        }
-
-        Lampa.Select.show({
-            title: title,
-            items: items,
-
-            onSelect: function (item) {
-                restoreController(previous);
-
-                setTimeout(function () {
-                    if (callback) {
-                        callback(item);
-                    }
-                }, 50);
-            },
-
-            onBack: function () {
-                restoreController(previous);
-
-                if (back) {
-                    setTimeout(back, 50);
-                }
-            }
+    function addToList(key, value, limit) {
+        var items = getList(key).filter(function (item) {
+            return item !== value;
         });
+
+        items.unshift(value);
+
+        set(key, items.slice(0, limit || 100));
     }
 
-    function input(title, value, callback) {
-        var previous = controller();
+    function removeFromList(key, value) {
+        var items = getList(key).filter(function (item) {
+            return item !== value;
+        });
 
-        if (
-            Lampa.Input &&
-            typeof Lampa.Input.edit === 'function'
-        ) {
-            Lampa.Input.edit({
-                title: title,
-                value: value || '',
-                free: true,
-                nosave: true
-            }, function (result) {
-                restoreController(previous);
+        set(key, items);
+    }
 
-                callback(
-                    String(result || '').trim()
-                );
-            });
-
-            return;
-        }
-
-        var result = window.prompt(
-            title,
-            value || ''
-        );
-
-        if (result !== null) {
-            callback(
-                String(result).trim()
-            );
-        }
+    function clearList(key) {
+        set(key, []);
     }
 
     function server() {
+        var location = window.location;
+
+        if (
+            location.port === '8090' &&
+            location.pathname.indexOf('/lampa') === 0
+        ) {
+            return location.origin;
+        }
+
         return String(
             get('server', PLUGIN.server)
         ).replace(/\/+$/, '');
     }
 
-    function validLocalServer(value) {
-        return /^http:\/\/(?:localhost|127\.0\.0\.1|192\.168\.0\.27):8090$/i
-            .test(value);
+    /* ==============================
+       ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
+    ============================== */
+
+    function escapeText(value) {
+        return $('<div>')
+            .text(String(value || ''))
+            .html();
     }
 
-    function resultLimit() {
-        var value = parseInt(
-            get('limit', 12),
-            10
-        );
-
-        if (isNaN(value)) {
-            value = 12;
-        }
-
-        return Math.max(
-            1,
-            Math.min(30, value)
-        );
+    function notify(message) {
+        Lampa.Noty.show(escapeText(message));
     }
 
-    function mediaType() {
-        var value = get('media_type', 'all');
-
-        if (
-            value !== 'movie' &&
-            value !== 'tv'
-        ) {
-            return 'all';
-        }
-
-        return value;
+    function toggleLabel(value) {
+        return value ? 'Включено' : 'Выключено';
     }
 
-    function mediaName(value) {
-        if (value === 'movie') {
-            return 'Фильмы';
-        }
-
-        if (value === 'tv') {
-            return 'Сериалы';
-        }
-
-        return 'Фильмы и сериалы';
+    function backToMenu() {
+        Lampa.Controller.toggle('menu');
     }
 
-    /* ==========================================
-       STYLES
-    ========================================== */
+    function movieTitle(movie) {
+        return movie.title ||
+            movie.name ||
+            movie.original_title ||
+            movie.original_name ||
+            'Без названия';
+    }
 
-    function installStyles() {
-        if ($('#kinomind-styles').length) {
+    function movieYear(movie) {
+        if (movie.year) return String(movie.year);
+
+        var date = movie.release_date ||
+            movie.first_air_date ||
+            '';
+
+        return date.substring(0, 4);
+    }
+
+    function movieDescription(movie) {
+        var title = movieTitle(movie);
+        var year = movieYear(movie);
+
+        return title + (year ? ' (' + year + ')' : '');
+    }
+
+    function movieType(movie) {
+        return movie.media_type === 'tv'
+            ? 'Сериал'
+            : 'Фильм';
+    }
+
+    function movieRating(movie) {
+        var rating = Number(movie.vote_average || 0);
+
+        return rating > 0
+            ? '★ ' + rating.toFixed(1)
+            : 'Нет рейтинга';
+    }
+
+    function select(title, items, callback, onBack) {
+        Lampa.Select.show({
+            title: escapeText(title),
+            items: items,
+            onSelect: callback,
+            onBack: onBack || mainMenu
+        });
+    }
+
+    function input(title, value, callback, cancel) {
+        Lampa.Input.edit({
+            title: title,
+            value: value || '',
+            free: true,
+            nosave: true
+        }, function (text) {
+            text = String(text || '')
+                .replace(/^\s+|\s+$/g, '');
+
+            if (text) {
+                callback(text);
+            } else if (cancel) {
+                cancel();
+            }
+        });
+    }
+
+    /* ==============================
+       ИНДИКАТОР ЗАГРУЗКИ
+    ============================== */
+
+    var loaderTimer = null;
+
+    function showLoader(message) {
+        hideLoader();
+
+        if (!get('animations', true)) {
+            notify(message);
             return;
         }
 
-        var css = [
+        var loader = $(
+            '<div class="kinomind-loader">' +
+                '<div class="kinomind-loader__icon">' +
+                    ICON +
+                '</div>' +
+                '<div class="kinomind-loader__title">' +
+                    'KinoMind AI' +
+                '</div>' +
+                '<div class="kinomind-loader__text"></div>' +
+                '<div class="kinomind-loader__line">' +
+                    '<div class="kinomind-loader__progress"></div>' +
+                '</div>' +
+            '</div>'
+        );
 
-            '.kinomind-menu .menu__ico {',
-            '    color: #a697ff;',
-            '}',
+        loader.find('.kinomind-loader__text').text(message);
 
-            '.kinomind-menu.focus .menu__ico {',
-            '    color: inherit;',
-            '}',
+        $('body').append(loader);
 
-            '.kinomind-overlay {',
-            '    position: fixed;',
-            '    inset: 0;',
-            '    z-index: 999999;',
-            '    display: flex;',
-            '    align-items: center;',
-            '    justify-content: center;',
-            '    background: rgba(5,8,18,.88);',
-            '    backdrop-filter: blur(12px);',
-            '}',
+        var messages = [
+            'Выполняется поиск…',
+            'Ожидаем ответ сервера…',
+            'Обрабатываем результаты…'
+        ];
 
-            '.kinomind-loader {',
-            '    width: 29em;',
-            '    max-width: 90%;',
-            '    padding: 2.5em;',
-            '    text-align: center;',
-            '    border-radius: 1.4em;',
-            '    background: #171d2d;',
-            '    border: 1px solid rgba(255,255,255,.12);',
-            '    box-shadow: 0 1em 5em rgba(0,0,0,.5);',
-            '}',
+        var index = 0;
 
-            '.kinomind-spinner {',
-            '    width: 4em;',
-            '    height: 4em;',
-            '    margin: 0 auto 1.6em;',
-            '    border-radius: 50%;',
-            '    border: .25em solid #37364f;',
-            '    border-top-color: #9b8cff;',
-            '    border-right-color: #7165ff;',
-            '    animation: kinomind-spin .9s linear infinite;',
-            '}',
+        loaderTimer = setInterval(function () {
+            loader.find('.kinomind-loader__text')
+                .text(messages[index]);
 
-            '@keyframes kinomind-spin {',
-            '    from { transform: rotate(0deg); }',
-            '    to { transform: rotate(360deg); }',
-            '}',
+            index++;
 
-            '.kinomind-loader-title {',
-            '    font-size: 1.7em;',
-            '    font-weight: 600;',
-            '    margin-bottom: .6em;',
-            '    color: #fff;',
-            '}',
-
-            '.kinomind-loader-text {',
-            '    color: #c8c6e5;',
-            '    line-height: 1.5;',
-            '}',
-
-            '.kinomind-loader-hint {',
-            '    margin-top: 1.5em;',
-            '    color: #929ab7;',
-            '    font-size: .85em;',
-            '}',
-
-            '.kinomind-loader-cancel {',
-            '    margin-top: 1.5em;',
-            '    padding: .8em 1.4em;',
-            '    border-radius: .7em;',
-            '    background: #7061ed;',
-            '    color: white;',
-            '    cursor: pointer;',
-            '}',
-
-            '.kinomind-loader-cancel:hover {',
-            '    background: #8b7cff;',
-            '}',
-
-            '.kinomind-card-button {',
-            '    cursor: pointer;',
-            '}',
-
-            '.kinomind-card-button svg {',
-            '    width: 1.4em;',
-            '    height: 1.4em;',
-            '}'
-
-        ].join('\n');
-
-        $('<style>')
-            .attr('id', 'kinomind-styles')
-            .text(css)
-            .appendTo('head');
+            if (index >= messages.length) {
+                index = 0;
+            }
+        }, 4500);
     }
 
-    function icon() {
-        return [
-            '<svg viewBox="0 0 32 32"',
-            ' xmlns="http://www.w3.org/2000/svg"',
-            ' fill="none">',
-            '<path d="M16 3L19 12L28 15L19 18L16 27',
-            'L13 18L4 15L13 12L16 3Z"',
-            ' stroke="currentColor"',
-            ' stroke-width="2.3"',
-            ' stroke-linejoin="round"/>',
-            '<path d="M25 2V9M21.5 5.5H28.5"',
-            ' stroke="currentColor"',
-            ' stroke-width="2"',
-            ' stroke-linecap="round"/>',
-            '<circle cx="7" cy="25" r="2"',
-            ' fill="currentColor"/>',
-            '</svg>'
-        ].join('');
+    function hideLoader() {
+        if (loaderTimer) {
+            clearInterval(loaderTimer);
+            loaderTimer = null;
+        }
+
+        $('.kinomind-loader').remove();
     }
+
+    /* ==============================
+       API СЕРВЕРА
+    ============================== */
 
     /* ==========================================
-       KINOMIND BRIDGE
+       KinoMind AI 1.1.0
+       Local Connection Manager
     ========================================== */
 
     var KinoMindConnection = (function () {
 
-        var connected = false;
-        var detected = false;
-        var version = '';
+        var requests = {};
+
+        var bridgeConnected = false;
+
         var sequence = 0;
-        var requests = Object.create(null);
 
         var origin = window.location.origin;
+
+        function log(message) {
+            console.log(
+                '[KinoMind Connection] ' + message
+            );
+        }
 
         function isLampaWebsite() {
             return origin === 'http://lampa.mx';
@@ -479,7 +408,7 @@
             });
         }
 
-        function remove(id) {
+        function removeRequest(id) {
             if (!requests[id]) {
                 return;
             }
@@ -496,11 +425,9 @@
                 return;
             }
 
-            remove(id);
+            removeRequest(id);
 
-            STATE.lastError = String(message);
-
-            if (request.error) {
+            if (typeof request.error === 'function') {
                 request.error(message);
             }
         }
@@ -512,16 +439,15 @@
                 return;
             }
 
-            remove(id);
+            removeRequest(id);
 
-            STATE.lastError = '';
-
-            if (request.success) {
+            if (typeof request.success === 'function') {
                 request.success(data);
             }
         }
 
         function request(path, data, success, error) {
+
             var id = createId();
 
             var timeout = path === '/api/status'
@@ -531,12 +457,12 @@
             requests[id] = {
                 success: success,
                 error: error,
-                dispatched: false,
 
                 timer: setTimeout(function () {
                     fail(
                         id,
-                        'Превышено время ожидания KinoMind Bridge'
+                        'Нет ответа от KinoMind Bridge. ' +
+                        'Проверьте расширение и сервер.'
                     );
                 }, timeout)
             };
@@ -546,18 +472,15 @@
                     return;
                 }
 
-                if (!connected) {
+                if (!bridgeConnected) {
                     fail(
                         id,
-                        detected
-                            ? 'Откройте окно KinoMind Bridge'
-                            : 'Расширение KinoMind Bridge не обнаружено'
+                        'Откройте расширение KinoMind Bridge ' +
+                        'на вкладке Lampa.'
                     );
 
                     return;
                 }
-
-                requests[id].dispatched = true;
 
                 log('Запрос через Bridge: ' + path);
 
@@ -567,19 +490,31 @@
                     path: path,
                     data: data || null
                 });
+
+                if (path === '/api/search') {
+                    if (
+                        window.Lampa &&
+                        Lampa.Noty &&
+                        Lampa.Noty.show
+                    ) {
+                        Lampa.Noty.show(
+                            'Подтвердите поиск в KinoMind Bridge'
+                        );
+                    }
+                }
             }
 
-            if (connected) {
+            if (bridgeConnected) {
                 dispatch();
             } else {
                 ping();
 
-                setTimeout(dispatch, 700);
+                setTimeout(dispatch, 500);
             }
 
             return {
                 abort: function () {
-                    remove(id);
+                    removeRequest(id);
                 }
             };
         }
@@ -605,34 +540,23 @@
                 }
 
                 if (message.type === 'CONNECTION') {
-                    detected = true;
-
-                    connected = Boolean(
+                    bridgeConnected = Boolean(
                         message.connected
                     );
 
-                    version = String(
-                        message.version || ''
-                    );
-
                     log(
-                        connected
+                        bridgeConnected
                             ? 'Bridge подключён'
-                            : 'Bridge установлен, окно не подключено'
+                            : 'Bridge не подключён'
                     );
 
-                    if (!connected) {
+                    if (!bridgeConnected) {
                         Object.keys(requests).forEach(
                             function (id) {
-                                if (
-                                    requests[id] &&
-                                    requests[id].dispatched
-                                ) {
-                                    fail(
-                                        id,
-                                        'Соединение с Bridge потеряно'
-                                    );
-                                }
+                                fail(
+                                    id,
+                                    'KinoMind Bridge отключён'
+                                );
                             }
                         );
                     }
@@ -642,7 +566,6 @@
 
                 if (
                     message.type !== 'RESPONSE' ||
-                    typeof message.id !== 'string' ||
                     !Object.prototype.hasOwnProperty.call(
                         requests,
                         message.id
@@ -659,147 +582,226 @@
                 } else {
                     fail(
                         message.id,
-                        String(
-                            message.error ||
-                            'Ошибка KinoMind Bridge'
-                        )
+                        message.error ||
+                        'Ошибка KinoMind Bridge'
                     );
                 }
             }
         );
 
+        function remotePlaceholder() {
+            Lampa.Noty.show(
+                'Подключение через интернет ' +
+                'появится в следующих обновлениях'
+            );
+        }
+
+        function showModes() {
+            var controller = Lampa.Controller.enabled();
+
+            Lampa.Select.show({
+                title: 'KinoMind AI — Подключение',
+
+                items: [
+                    {
+                        title: 'Локальная сеть',
+                        subtitle:
+                            'Домашний сервер · ' +
+                            PLUGIN.server,
+
+                        selected: true,
+                        mode: 'local'
+                    },
+                    {
+                        title: 'Через интернет',
+                        subtitle:
+                            'Скоро · Функция в разработке',
+
+                        mode: 'remote'
+                    },
+                    {
+                        title: 'Диагностика',
+                        subtitle: bridgeConnected
+                            ? 'KinoMind Bridge подключён'
+                            : 'Проверить соединение',
+
+                        mode: 'diagnostics'
+                    }
+                ],
+
+                onSelect: function (item) {
+                    Lampa.Controller.toggle(controller);
+
+                    if (item.mode === 'remote') {
+                        remotePlaceholder();
+
+                        return;
+                    }
+
+                    if (item.mode === 'local') {
+                        Lampa.Noty.show(
+                            'Локальный режим активен'
+                        );
+
+                        return;
+                    }
+
+                    if (item.mode === 'diagnostics') {
+                        diagnostics();
+                    }
+                },
+
+                onBack: function () {
+                    Lampa.Controller.toggle(controller);
+                }
+            });
+        }
+
+        function diagnostics() {
+            api(
+                '/api/status',
+                null,
+
+                function (data) {
+                    var catalog = data.catalog || {};
+
+                    var ollama = data.ollama || {};
+
+                    var controller =
+                        Lampa.Controller.enabled();
+
+                    Lampa.Select.show({
+                        title: 'Диагностика KinoMind AI',
+
+                        items: [
+                            {
+                                title: 'Сервер',
+                                subtitle: 'Подключён'
+                            },
+                            {
+                                title: 'Режим подключения',
+                                subtitle: bridgeConnected
+                                    ? 'KinoMind Bridge'
+                                    : 'Прямое подключение'
+                            },
+                            {
+                                title: 'Ollama',
+                                subtitle: ollama.connected
+                                    ? 'Подключена'
+                                    : 'Недоступна'
+                            },
+                            {
+                                title: 'Модель',
+                                subtitle:
+                                    ollama.model ||
+                                    'Не определена'
+                            },
+                            {
+                                title: 'Эмбеддинги',
+                                subtitle:
+                                    ollama.embedding_model ||
+                                    'Не определены'
+                            },
+                            {
+                                title: 'Фильмов',
+                                subtitle: String(
+                                    catalog.movies || 0
+                                )
+                            },
+                            {
+                                title: 'Сериалов',
+                                subtitle: String(
+                                    catalog.series || 0
+                                )
+                            },
+                            {
+                                title: 'Проиндексировано',
+                                subtitle: String(
+                                    catalog.indexed || 0
+                                )
+                            },
+                            {
+                                title: 'Всего карточек',
+                                subtitle: String(
+                                    catalog.total || 0
+                                )
+                            },
+                            {
+                                title: 'Версия сервера',
+                                subtitle:
+                                    data.version || '—'
+                            },
+                            {
+                                title: 'Версия плагина',
+                                subtitle: PLUGIN.version
+                            }
+                        ],
+
+                        onSelect: function () {
+                            Lampa.Controller.toggle(
+                                controller
+                            );
+                        },
+
+                        onBack: function () {
+                            Lampa.Controller.toggle(
+                                controller
+                            );
+                        }
+                    });
+                },
+
+                function (message) {
+                    Lampa.Noty.show(
+                        String(
+                            message ||
+                            'Сервер недоступен'
+                        )
+                    );
+                }
+            );
+        }
+
+        ping();
+
         return {
-            ping: ping,
             request: request,
-            isLampaWebsite: isLampaWebsite,
 
             connected: function () {
-                return connected;
+                return bridgeConnected;
             },
 
-            detected: function () {
-                return detected;
-            },
+            isLampaWebsite: isLampaWebsite,
 
-            version: function () {
-                return version;
-            }
+            diagnostics: diagnostics,
+
+            showModes: showModes,
+
+            remotePlaceholder: remotePlaceholder
         };
 
     })();
 
-    /* ==========================================
-       DIRECT LOCAL API
-       For compatible local environments
-    ========================================== */
-
-    function apiDirect(path, data, success, error) {
-        var base = server();
-
-        if (!validLocalServer(base)) {
-            error('Недопустимый адрес локального сервера');
-            return null;
-        }
-
-        var xhr = new XMLHttpRequest();
-
-        var method = data ? 'POST' : 'GET';
-
-        xhr.open(
-            method,
-            base + path,
-            true
-        );
-
-        xhr.timeout = data
-            ? 480000
-            : 15000;
-
-        xhr.setRequestHeader(
-            'Accept',
-            'application/json'
-        );
-
-        if (data) {
-            xhr.setRequestHeader(
-                'Content-Type',
-                'application/json'
-            );
-        }
-
-        xhr.onload = function () {
-            if (
-                xhr.status < 200 ||
-                xhr.status >= 300
-            ) {
-                error(
-                    'Ошибка сервера HTTP ' +
-                    xhr.status
-                );
-
-                return;
-            }
-
-            var result;
-
-            try {
-                result = JSON.parse(
-                    xhr.responseText
-                );
-            } catch (e) {
-                error('Некорректный ответ сервера');
-                return;
-            }
-
-            success(result);
-        };
-
-        xhr.onerror = function () {
-            error(
-                'Нет подключения к локальному серверу'
-            );
-        };
-
-        xhr.ontimeout = function () {
-            error(
-                'Превышено время ожидания сервера'
-            );
-        };
-
-        xhr.send(
-            data
-                ? JSON.stringify(data)
-                : null
-        );
-
-        return xhr;
-    }
 
     /* ==========================================
-       API ROUTER
+       API Routing
     ========================================== */
 
     function api(path, data, success, error) {
 
-        error = error || function (message) {
-            notify(message);
-        };
-
         if (
-            path !== '/api/status' &&
-            path !== '/api/search'
+            path !== '/api/search' &&
+            path !== '/api/status'
         ) {
-            error('Неизвестный маршрут API');
+            if (typeof error === 'function') {
+                error('Неизвестный маршрут KinoMind');
+            }
+
             return null;
         }
 
-        /*
-         * IMPORTANT:
-         * Original HTTP Lampa must use Bridge.
-         * Never fall back to direct XHR here.
-         */
-
         if (KinoMindConnection.isLampaWebsite()) {
+
             return KinoMindConnection.request(
                 path,
                 data,
@@ -808,515 +810,1124 @@
             );
         }
 
-        var hostname = window.location.hostname;
-
-        var localEnvironment = (
-            hostname === 'localhost' ||
-            hostname === '127.0.0.1' ||
-            hostname === '192.168.0.27'
+        return apiDirect(
+            path,
+            data,
+            success,
+            error
         );
-
-        if (localEnvironment) {
-            return apiDirect(
-                path,
-                data,
-                success,
-                error
-            );
-        }
-
-        error(
-            'Для этой версии Lampa подключение ещё не настроено'
-        );
-
-        return null;
     }
+
 
     /* ==========================================
-       LOADING SCREEN
+       Diagnostics
     ========================================== */
 
-    var loaderElement = null;
-    var loaderTimer = null;
-    var loaderSeconds = 0;
+    window.KinoMindDiagnostics = function () {
+        KinoMindConnection.diagnostics();
+    };
 
-    function cancelSearch() {
-        if (
-            STATE.currentRequest &&
-            STATE.currentRequest.abort
-        ) {
-            STATE.currentRequest.abort();
+    window.KinoMindConnectionSettings = function () {
+        KinoMindConnection.showModes();
+    };
+
+    function apiDirect(path, data, success, error) {
+        var xhr = new XMLHttpRequest();
+        var completed = false;
+
+        function fail(message) {
+            if (completed) return;
+
+            completed = true;
+
+            error(message);
         }
 
-        hideLoader();
-
-        notify('Ожидание поиска отменено');
-    }
-
-    function escapeHandler(event) {
-        if (
-            STATE.loading &&
-            (
-                event.key === 'Escape' ||
-                event.keyCode === 27 ||
-                event.keyCode === 8
-            )
-        ) {
-            event.preventDefault();
-            event.stopPropagation();
-
-            cancelSearch();
-        }
-    }
-
-    function showLoader() {
-        hideLoader();
-
-        STATE.loading = true;
-        loaderSeconds = 0;
-
-        loaderElement = $(
-            '<div class="kinomind-overlay">' +
-                '<div class="kinomind-loader">' +
-                    '<div class="kinomind-spinner"></div>' +
-
-                    '<div class="kinomind-loader-title">' +
-                        'KinoMind AI' +
-                    '</div>' +
-
-                    '<div class="kinomind-loader-text"></div>' +
-
-                    '<div class="kinomind-loader-hint"></div>' +
-
-                    '<div class="kinomind-loader-cancel">' +
-                        'Отменить' +
-                    '</div>' +
-                '</div>' +
-            '</div>'
-        );
-
-        loaderElement
-            .find('.kinomind-loader-text')
-            .text(
-                KinoMindConnection.isLampaWebsite()
-                    ? 'Подтвердите поиск в окне KinoMind Bridge'
-                    : 'Выполняется интеллектуальный поиск'
+        try {
+            xhr.open(
+                data ? 'POST' : 'GET',
+                server() + path,
+                true
             );
 
-        loaderElement
-            .find('.kinomind-loader-hint')
-            .text('Ожидание ответа сервера');
+            xhr.timeout = 480000;
 
-        loaderElement
-            .find('.kinomind-loader-cancel')
-            .on('click', cancelSearch);
-
-        $('body').append(loaderElement);
-
-        document.addEventListener(
-            'keydown',
-            escapeHandler,
-            true
-        );
-
-        loaderTimer = setInterval(function () {
-            loaderSeconds++;
-
-            if (!loaderElement) {
-                return;
-            }
-
-            loaderElement
-                .find('.kinomind-loader-hint')
-                .text(
-                    'Прошло ' +
-                    loaderSeconds +
-                    ' сек. · ESC — отменить'
+            if (data) {
+                xhr.setRequestHeader(
+                    'Content-Type',
+                    'application/json'
                 );
-
-            if (loaderSeconds === 15) {
-                loaderElement
-                    .find('.kinomind-loader-text')
-                    .text(
-                        'Ожидание подтверждения или ответа нейросети'
-                    );
             }
-        }, 1000);
-    }
 
-    function hideLoader() {
-        STATE.loading = false;
-        STATE.currentRequest = null;
+            xhr.onload = function () {
+                if (completed) return;
 
-        clearInterval(loaderTimer);
+                var response;
 
-        document.removeEventListener(
-            'keydown',
-            escapeHandler,
-            true
-        );
-
-        if (loaderElement) {
-            loaderElement.remove();
-            loaderElement = null;
-        }
-    }
-
-    /* ==========================================
-       MOVIE HELPERS
-    ========================================== */
-
-    function movieTitle(movie) {
-        return String(
-            movie.title ||
-            movie.name ||
-            movie.original_title ||
-            movie.original_name ||
-            'Без названия'
-        );
-    }
-
-    function movieYear(movie) {
-        return String(
-            movie.year ||
-            movie.release_date ||
-            movie.first_air_date ||
-            ''
-        ).substring(0, 4);
-    }
-
-    function movieUid(movie) {
-        if (movie.uid) {
-            return String(movie.uid);
-        }
-
-        if (movie.imdb_id) {
-            return 'imdb:' + movie.imdb_id;
-        }
-
-        if (movie.tmdb_id || movie.id) {
-            return (
-                'tmdb:' +
-                (movie.media_type || 'movie') +
-                ':' +
-                (movie.tmdb_id || movie.id)
-            );
-        }
-
-        return (
-            movieTitle(movie) +
-            ':' +
-            movieYear(movie)
-        );
-    }
-
-    function movieRating(movie) {
-        var rating = Number(
-            movie.vote_average ||
-            movie.rating ||
-            0
-        );
-
-        return rating > 0
-            ? rating.toFixed(1)
-            : '';
-    }
-
-    function movieGenres(movie) {
-        if (!Array.isArray(movie.genres)) {
-            return '';
-        }
-
-        return movie.genres.map(function (genre) {
-            return typeof genre === 'string'
-                ? genre
-                : genre.name || '';
-        }).filter(Boolean).join(', ');
-    }
-
-    function compactMovie(movie) {
-        return {
-            uid: movieUid(movie),
-            title: movieTitle(movie),
-            original_title: movie.original_title || '',
-            year: movieYear(movie),
-            media_type: movie.media_type || 'movie',
-            tmdb_id: movie.tmdb_id || null,
-            imdb_id: movie.imdb_id || null,
-            poster: movie.poster || '',
-            overview: truncate(movie.overview, 1000),
-            vote_average: Number(
-                movie.vote_average || 0
-            ),
-            genres: movie.genres || [],
-            ai_reason: truncate(movie.ai_reason, 500)
-        };
-    }
-
-    function movieSubtitle(movie) {
-        var parts = [];
-
-        if (movieYear(movie)) {
-            parts.push(movieYear(movie));
-        }
-
-        parts.push(
-            movie.media_type === 'tv'
-                ? 'Сериал'
-                : 'Фильм'
-        );
-
-        if (movieRating(movie)) {
-            parts.push(
-                '★ ' + movieRating(movie)
-            );
-        }
-
-        if (movieGenres(movie)) {
-            parts.push(
-                truncate(movieGenres(movie), 65)
-            );
-        }
-
-        return parts.join(' · ');
-    }
-
-    /* ==========================================
-       HISTORY
-    ========================================== */
-
-    function saveHistory(query, mode) {
-        if (!query || !enabled('save_history', true)) {
-            return;
-        }
-
-        var history = getArray('history');
-
-        history = history.filter(function (item) {
-            var title = typeof item === 'string'
-                ? item
-                : item.query;
-
-            return title !== query;
-        });
-
-        history.unshift({
-            query: query,
-            mode: mode || 'auto',
-            time: Date.now()
-        });
-
-        set('history', history.slice(0, 50));
-    }
-
-    function showHistory() {
-        var history = getArray('history');
-
-        if (!history.length) {
-            notify('История поиска пока пуста');
-            return;
-        }
-
-        var items = history.map(function (entry) {
-            var query = typeof entry === 'string'
-                ? entry
-                : entry.query;
-
-            return {
-                title: escapeHTML(query),
-
-                subtitle: entry.time
-                    ? new Date(entry.time).toLocaleString('ru-RU')
-                    : 'Повторить поиск',
-
-                query: query,
-                mode: entry.mode || 'auto'
-            };
-        });
-
-        items.push({
-            title: 'Очистить историю',
-            action: 'clear'
-        });
-
-        select(
-            'История поиска',
-            items,
-            function (item) {
-                if (item.action === 'clear') {
-                    set('history', []);
-
-                    notify('История очищена');
+                try {
+                    response = JSON.parse(xhr.responseText);
+                } catch (e) {
+                    fail('Некорректный ответ KinoMind');
                     return;
                 }
 
-                runSearch(
-                    item.query,
-                    item.mode
-                );
-            },
-            mainMenu
-        );
-    }
+                if (xhr.status >= 200 && xhr.status < 300) {
+                    completed = true;
 
-    /* ==========================================
-       FAVORITES
-    ========================================== */
+                    success(response);
+                } else {
+                    fail(
+                        typeof response.detail === 'string'
+                            ? response.detail
+                            : 'Ошибка сервера: ' + xhr.status
+                    );
+                }
+            };
 
-    function isFavorite(movie) {
-        return getArray('favorites').some(
-            function (item) {
-                return movieUid(item) === movieUid(movie);
-            }
-        );
-    }
+            xhr.onerror = function () {
+                fail('Сервер KinoMind недоступен');
+            };
 
-    function toggleFavorite(movie) {
-        var favorites = getArray('favorites');
+            xhr.ontimeout = function () {
+                fail('Превышено время ожидания');
+            };
 
-        var exists = isFavorite(movie);
-
-        favorites = favorites.filter(function (item) {
-            return movieUid(item) !== movieUid(movie);
-        });
-
-        if (!exists) {
-            favorites.unshift(
-                compactMovie(movie)
+            xhr.send(
+                data ? JSON.stringify(data) : null
             );
+
+        } catch (e) {
+            fail('Проверьте адрес сервера');
         }
 
-        set(
-            'favorites',
-            favorites.slice(0, 200)
-        );
-
-        notify(
-            exists
-                ? 'Удалено из избранного KinoMind'
-                : 'Добавлено в избранное KinoMind'
-        );
+        return xhr;
     }
 
-    function showFavorites() {
-        var favorites = getArray('favorites');
+    /* ==============================
+       ПОИСК
+    ============================== */
 
-        if (!favorites.length) {
-            notify('Избранное KinoMind пока пусто');
+    function cancelSearch() {
+        requestId++;
+
+        if (activeRequest) {
+            activeRequest.abort();
+        }
+
+        activeRequest = null;
+        loading = false;
+
+        hideLoader();
+
+        notify('Поиск отменён');
+
+        mainMenu();
+    }
+
+    function search(query, mode) {
+        if (loading) {
+            notify('Поиск уже выполняется');
             return;
         }
 
-        showResults(
-            favorites,
-            'Избранное KinoMind',
-            mainMenu
-        );
-    }
+        mode = mode || 'auto';
 
-    /* ==========================================
-       WATCHED
-    ========================================== */
+        query = String(query || '')
+            .replace(/^\s+|\s+$/g, '');
 
-    function watchedIds() {
-        return getArray('watched').map(
-            function (item) {
-                return typeof item === 'string'
-                    ? item
-                    : movieUid(item);
+        if (
+            (mode === 'auto' || mode === 'similar') &&
+            query.length < 2
+        ) {
+            notify('Введите описание фильма');
+            mainMenu();
+            return;
+        }
+
+        if (
+            mode === 'personal' &&
+            !getList('favorites').length
+        ) {
+            notify('Добавьте фильмы в избранное KinoMind');
+            mainMenu();
+            return;
+        }
+
+        lastQuery = query;
+
+        if (query && get('save_history', true)) {
+            addToList('history', query, 100);
+        }
+
+        var data = {
+            query: query,
+            mode: mode,
+            media_type: get('media_type', 'all'),
+            limit: Number(get('limit', 12)),
+            min_rating: Number(get('min_rating', 0))
+        };
+
+        var yearFrom = Number(get('year_from', 0));
+        var yearTo = Number(get('year_to', 0));
+
+        if (yearFrom) data.year_from = yearFrom;
+        if (yearTo) data.year_to = yearTo;
+
+        if (yearFrom && yearTo && yearFrom > yearTo) {
+            notify('Проверьте диапазон годов');
+            filtersMenu();
+            return;
+        }
+
+        if (mode === 'personal') {
+            data.favorites = getList('favorites').slice(0, 50);
+        }
+
+        if (get('hide_watched', false)) {
+            data.excluded = getList('watched').slice(0, 500);
+        }
+
+        loading = true;
+
+        var id = ++requestId;
+
+        showLoader('Ищем подходящие фильмы…');
+
+        activeRequest = api(
+            '/api/search',
+            data,
+
+            function (response) {
+                if (id !== requestId) return;
+
+                loading = false;
+                activeRequest = null;
+
+                hideLoader();
+
+                lastResults = response;
+
+                if (
+                    response.warnings &&
+                    response.warnings.length
+                ) {
+                    notify(response.warnings[0]);
+                }
+
+                showResults(response);
+            },
+
+            function (message) {
+                if (id !== requestId) return;
+
+                loading = false;
+                activeRequest = null;
+
+                hideLoader();
+
+                select(
+                    'Ошибка поиска',
+
+                    [
+                        {
+                            title: escapeText(message),
+                            subtitle: escapeText(server()),
+                            action: 'settings'
+                        },
+                        {
+                            title: 'Повторить запрос',
+                            action: 'retry'
+                        },
+                        {
+                            title: 'Настройки сервера',
+                            action: 'settings'
+                        }
+                    ],
+
+                    function (item) {
+                        if (item.action === 'retry') {
+                            search(query, mode);
+                        } else {
+                            settingsMenu();
+                        }
+                    }
+                );
             }
         );
     }
 
-    function isWatched(movie) {
-        return watchedIds().indexOf(
-            movieUid(movie)
-        ) !== -1;
+    function searchInput(value) {
+        input(
+            'Опишите фильм или сериал',
+            value || '',
+
+            function (text) {
+                search(text, 'auto');
+            },
+
+            mainMenu
+        );
     }
 
-    function toggleWatched(movie) {
-        var watched = watchedIds();
+    function clarifySearch(question) {
+        input(
+            question || 'Уточните описание',
+            '',
 
-        var uid = movieUid(movie);
+            function (text) {
+                search(
+                    lastQuery + '. Дополнение: ' + text,
+                    'auto'
+                );
+            },
 
-        var index = watched.indexOf(uid);
-
-        if (index !== -1) {
-            watched.splice(index, 1);
-
-            notify('Отметка просмотра удалена');
-        } else {
-            watched.unshift(uid);
-
-            notify('Отмечено как просмотренное');
-        }
-
-        set(
-            'watched',
-            watched.slice(0, 500)
+            function () {
+                if (lastResults) {
+                    showResults(lastResults);
+                } else {
+                    mainMenu();
+                }
+            }
         );
     }
 
     /* ==========================================
        NATIVE LAMPA MOVIE CARD
+       KinoMind AI 1.1.1-beta
+       TMDB Resolver
     ========================================== */
 
-    function openNativeSearch(movie) {
-        var title = movieTitle(movie);
+    var KinoMindResolver = (function () {
 
-        try {
+        var cache = Object.create(null);
+        var resolving = false;
+
+        function log(message) {
+            if (window.console) {
+                console.log(
+                    '[TMDB Resolver]',
+                    message
+                );
+            }
+        }
+
+        function logError(message, data) {
+            if (window.console) {
+                console.error(
+                    '[TMDB Resolver]',
+                    message,
+                    data || ''
+                );
+            }
+        }
+
+        function normalize(value) {
+            return String(value || '')
+                .toLowerCase()
+                .replace(/ё/g, 'е')
+                .replace(/[^a-zа-я0-9\u00c0-\u024f\u3040-\u30ff\u3400-\u9fff]+/gi, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+        }
+
+        function getType(movie) {
             if (
-                Lampa.Search &&
-                typeof Lampa.Search.open === 'function'
+                movie.media_type === 'tv' ||
+                movie.media_type === 'series' ||
+                movie.type === 'series'
             ) {
-                Lampa.Search.open({
-                    query: title
-                });
+                return 'tv';
+            }
+
+            return 'movie';
+        }
+
+        function getYear(movie) {
+            var value = String(
+                movie.year ||
+                movie.release_date ||
+                movie.first_air_date ||
+                ''
+            );
+
+            var match = value.match(/\d{4}/);
+
+            return match
+                ? parseInt(match[0], 10)
+                : 0;
+        }
+
+        function getTitles(movie) {
+            var values = [
+                movie.title,
+                movie.name,
+                movie.original_title,
+                movie.original_name
+            ];
+
+            var result = [];
+
+            values.forEach(function (value) {
+                value = String(value || '').trim();
+
+                if (
+                    value &&
+                    result.indexOf(value) === -1
+                ) {
+                    result.push(value);
+                }
+            });
+
+            return result;
+        }
+
+        function getImdb(movie) {
+            var id = String(
+                movie.imdb_id ||
+                movie.imdb ||
+                movie.uid ||
+                ''
+            );
+
+            var match = id.match(/tt\d{5,12}/i);
+
+            return match
+                ? match[0].toLowerCase()
+                : '';
+        }
+
+        function getTmdbId(movie) {
+            var id = Number(movie.tmdb_id);
+
+            if (
+                Number.isInteger(id) &&
+                id > 0
+            ) {
+                return id;
+            }
+
+            var uid = String(movie.uid || '');
+
+            var match = uid.match(
+                /^tmdb:(?:movie|tv):(\d+)$/
+            );
+
+            if (match) {
+                return Number(match[1]);
+            }
+
+            if (
+                movie.source === 'tmdb' &&
+                Number(movie.id) > 0
+            ) {
+                return Number(movie.id);
+            }
+
+            return 0;
+        }
+
+        function movieUid(movie) {
+            if (!movie) {
+                return '';
+            }
+
+            if (movie.uid) {
+                return String(movie.uid);
+            }
+
+            if (movie.imdb_id) {
+                return 'imdb:' + movie.imdb_id;
+            }
+
+            var tmdbId = getTmdbId(movie);
+
+            if (tmdbId > 0) {
+                return (
+                    'tmdb:' +
+                    getType(movie) +
+                    ':' +
+                    tmdbId
+                );
+            }
+
+            return (
+                movieTitle(movie) +
+                ':' +
+                String(getYear(movie))
+            );
+        }
+
+        function request(path, success, error) {
+            if (
+                !Lampa.TMDB ||
+                typeof Lampa.TMDB.api !== 'function'
+            ) {
+                error(
+                    'Встроенный TMDB API Lampa недоступен'
+                );
 
                 return;
             }
 
-            Lampa.Activity.push({
-                component: 'search',
-                title: title,
-                search: title,
-                query: title,
-                url: ''
-            });
-        } catch (error) {
-            logError('Не удалось открыть поиск', error);
+            if (
+                typeof Lampa.Network !== 'function'
+            ) {
+                error(
+                    'Сетевой модуль Lampa недоступен'
+                );
 
-            notify(
-                'Найдите в Lampa: ' + title
+                return;
+            }
+
+            var finished = false;
+
+            var network;
+            var url;
+            var timer;
+
+            function finishError(message) {
+                if (finished) {
+                    return;
+                }
+
+                finished = true;
+
+                clearTimeout(timer);
+
+                error(message);
+            }
+
+            function finishSuccess(data) {
+                if (finished) {
+                    return;
+                }
+
+                finished = true;
+
+                clearTimeout(timer);
+
+                success(data);
+            }
+
+            try {
+                network = new Lampa.Network();
+
+                url = Lampa.TMDB.api(path);
+
+                if (!url || typeof url !== 'string') {
+                    finishError(
+                        'Lampa не сформировала адрес TMDB'
+                    );
+
+                    return;
+                }
+
+                if (
+                    typeof network.silent !== 'function'
+                ) {
+                    finishError(
+                        'Метод Lampa.Network.silent недоступен'
+                    );
+
+                    return;
+                }
+
+                log(
+                    'запрос ' +
+                    path.split('?')[0]
+                );
+
+                if (typeof network.timeout === 'function') {
+                    network.timeout(15000);
+                }
+
+                timer = setTimeout(function () {
+                    finishError(
+                        'TMDB не ответил за 20 секунд'
+                    );
+                }, 20000);
+
+                network.silent(
+                    url,
+
+                    function (data) {
+                        if (!data) {
+                            finishError(
+                                'Пустой ответ TMDB'
+                            );
+
+                            return;
+                        }
+
+                        if (
+                            data.success === false
+                        ) {
+                            finishError(
+                                data.status_message ||
+                                'Ошибка TMDB'
+                            );
+
+                            return;
+                        }
+
+                        finishSuccess(data);
+                    },
+
+                    function (errorData) {
+                        var status =
+                            errorData &&
+                            errorData.status
+                                ? ' HTTP ' + errorData.status
+                                : '';
+
+                        logError(
+                            'ошибка' + status
+                        );
+
+                        finishError(
+                            'Ошибка подключения к TMDB' +
+                            status
+                        );
+                    }
+                );
+            } catch (errorData) {
+                finishError(
+                    errorData.message ||
+                    'Ошибка запроса к TMDB'
+                );
+            }
+        }
+
+        function openCard(card, type) {
+            if (
+                !card ||
+                !Number.isInteger(Number(card.id)) ||
+                Number(card.id) <= 0
+            ) {
+                notify(
+                    'Не удалось определить ID карточки'
+                );
+
+                return;
+            }
+
+            var id = Number(card.id);
+
+            type = type === 'tv'
+                ? 'tv'
+                : 'movie';
+
+            var title = String(
+                card.title ||
+                card.name ||
+                card.original_title ||
+                card.original_name ||
+                ''
+            );
+
+            card.media_type = type;
+
+            log(
+                'открытие карточки TMDB: ' +
+                type +
+                '/' +
+                id
+            );
+
+            try {
+                Lampa.Activity.push({
+                    component: 'full',
+
+                    source: 'tmdb',
+
+                    url: '',
+
+                    id: id,
+
+                    method: type,
+
+                    title: title,
+
+                    card: card
+                });
+            } catch (error) {
+                logError(
+                    'ошибка открытия карточки',
+                    error
+                );
+
+                notify(
+                    'Не удалось открыть карточку Lampa'
+                );
+            }
+        }
+
+        function saveCache(movie, card, type) {
+            var key = movieUid(movie);
+
+            cache[key] = {
+                card: card,
+                type: type
+            };
+        }
+
+        function finish(movie, card, type) {
+            resolving = false;
+
+            saveCache(movie, card, type);
+
+            openCard(card, type);
+        }
+
+        function scoreCandidate(movie, candidate) {
+            var score = 0;
+
+            var sourceTitles = getTitles(movie)
+                .map(normalize)
+                .filter(Boolean);
+
+            var candidateTitles = getTitles(candidate)
+                .map(normalize)
+                .filter(Boolean);
+
+            var exact = false;
+            var partial = false;
+
+            sourceTitles.forEach(function (source) {
+                candidateTitles.forEach(function (target) {
+                    if (source === target) {
+                        exact = true;
+                    } else if (
+                        source.length >= 5 &&
+                        target.length >= 5 &&
+                        (
+                            target.indexOf(source) !== -1 ||
+                            source.indexOf(target) !== -1
+                        )
+                    ) {
+                        partial = true;
+                    }
+                });
+            });
+
+            if (exact) {
+                score += 100;
+            } else if (partial) {
+                score += 35;
+            }
+
+            var sourceYear = getYear(movie);
+            var targetYear = getYear(candidate);
+
+            if (sourceYear && targetYear) {
+                var difference = Math.abs(
+                    sourceYear - targetYear
+                );
+
+                if (difference === 0) {
+                    score += 40;
+                } else if (difference === 1) {
+                    score += 15;
+                } else if (difference > 2) {
+                    score -= 40;
+                }
+            }
+
+            return score;
+        }
+
+        function showCandidates(movie, candidates, type) {
+            resolving = false;
+
+            var items = candidates
+                .slice(0, 12)
+                .map(function (candidate) {
+                    var card = candidate.card;
+
+                    var subtitle = [];
+
+                    var year = getYear(card);
+
+                    if (year) {
+                        subtitle.push(String(year));
+                    }
+
+                    subtitle.push(
+                        type === 'tv'
+                            ? 'Сериал'
+                            : 'Фильм'
+                    );
+
+                    if (card.vote_average) {
+                        subtitle.push(
+                            '★ ' +
+                            Number(
+                                card.vote_average
+                            ).toFixed(1)
+                        );
+                    }
+
+                    return {
+                        title: escapeText(
+                            movieTitle(card)
+                        ),
+
+                        subtitle: escapeText(
+                            subtitle.join(' · ')
+                        ),
+
+                        candidate: card
+                    };
+                });
+
+            select(
+                'Выберите нужный фильм',
+
+                items,
+
+                function (item) {
+                    finish(
+                        movie,
+                        item.candidate,
+                        type
+                    );
+                }
             );
         }
-    }
 
-    function openMovie(movie) {
-        var id = Number(movie.tmdb_id);
+        function showNotFound(movie, message) {
+            resolving = false;
 
-        if (!Number.isInteger(id) || id <= 0) {
-            openNativeSearch(movie);
-            return;
+            logError(message);
+
+            select(
+                'Карточка не найдена',
+
+                [
+                    {
+                        title: escapeText(
+                            movieTitle(movie)
+                        ),
+
+                        subtitle: escapeText(
+                            message
+                        ),
+
+                        action: 'info'
+                    },
+
+                    {
+                        title: 'Повторить поиск',
+                        action: 'retry'
+                    },
+
+                    {
+                        title: 'Изменить название',
+                        action: 'edit'
+                    },
+
+                    {
+                        title: 'Вернуться к результатам',
+                        action: 'back'
+                    }
+                ],
+
+                function (item) {
+                    if (item.action === 'retry') {
+                        resolve(movie);
+                        return;
+                    }
+
+                    if (item.action === 'edit') {
+                        input(
+                            'Название фильма или сериала',
+
+                            movieTitle(movie),
+
+                            function (value) {
+                                if (!value) {
+                                    return;
+                                }
+
+                                resolve({
+                                    title: value,
+
+                                    year: getYear(movie),
+
+                                    media_type: getType(movie),
+
+                                    uid:
+                                        'manual:' +
+                                        getType(movie) +
+                                        ':' +
+                                        value +
+                                        ':' +
+                                        getYear(movie)
+                                });
+                            }
+                        );
+
+                        return;
+                    }
+
+                    if (
+                        lastResults &&
+                        Array.isArray(lastResults.results) &&
+                        lastResults.results.length
+                    ) {
+                        showResults(lastResults);
+                    } else {
+                        mainMenu();
+                    }
+                }
+            );
         }
 
-        var type = movie.media_type === 'tv'
-            ? 'tv'
-            : 'movie';
+        function searchByTitle(movie, type) {
+            var titles = getTitles(movie);
 
-        try {
-            Lampa.Activity.push({
-                component: 'full',
-                source: 'tmdb',
-                id: id,
-                method: type,
-                url: type + '/' + id,
-                title: movieTitle(movie),
+            if (!titles.length) {
+                showNotFound(
+                    movie,
+                    'Название отсутствует'
+                );
 
-                card: {
-                    id: id,
-                    title: movieTitle(movie),
-                    name: movieTitle(movie),
+                return;
+            }
+
+            var index = 0;
+
+            var candidates = [];
+
+            var usedIds = Object.create(null);
+
+            var lastError = '';
+
+            function finishSearch() {
+                candidates.sort(function (a, b) {
+                    return b.score - a.score;
+                });
+
+                if (!candidates.length) {
+                    showNotFound(
+                        movie,
+
+                        lastError ||
+                        'TMDB не нашёл совпадений'
+                    );
+
+                    return;
+                }
+
+                var best = candidates[0];
+
+                var second = candidates[1];
+
+                log(
+                    'найдено совпадений ' +
+                    candidates.length
+                );
+
+                /*
+                 * Автоматическое открытие только при
+                 * уверенном совпадении названия и года.
+                 */
+
+                if (
+                    best.score >= 140 &&
+                    (
+                        !second ||
+                        best.score - second.score >= 20
+                    )
+                ) {
+                    finish(
+                        movie,
+                        best.card,
+                        type
+                    );
+
+                    return;
+                }
+
+                /*
+                 * При неоднозначном результате
+                 * пользователь выбирает карточку.
+                 */
+
+                showCandidates(
+                    movie,
+                    candidates,
+                    type
+                );
+            }
+
+            function next() {
+                if (index >= titles.length) {
+                    finishSearch();
+                    return;
+                }
+
+                var title = titles[index++];
+
+                var path =
+                    'search/' +
+                    type +
+                    '?query=' +
+                    encodeURIComponent(title) +
+                    '&language=ru-RU' +
+                    '&include_adult=false' +
+                    '&page=1';
+
+                request(
+                    path,
+
+                    function (data) {
+                        var results = Array.isArray(
+                            data.results
+                        )
+                            ? data.results
+                            : [];
+
+                        results.forEach(function (card) {
+                            if (
+                                !card ||
+                                !card.id ||
+                                usedIds[card.id]
+                            ) {
+                                return;
+                            }
+
+                            usedIds[card.id] = true;
+
+                            card.media_type = type;
+
+                            candidates.push({
+                                card: card,
+
+                                score: scoreCandidate(
+                                    movie,
+                                    card
+                                )
+                            });
+                        });
+
+                        var exactMatches = candidates.filter(
+                            function (item) {
+                                return item.score >= 140;
+                            }
+                        );
+
+                        if (exactMatches.length === 1) {
+                            finishSearch();
+                            return;
+                        }
+
+                        next();
+                    },
+
+                    function (message) {
+                        lastError = message;
+
+                        next();
+                    }
+                );
+            }
+
+            next();
+        }
+
+        function searchByImdb(movie, imdbId, type) {
+            var path =
+                'find/' +
+                encodeURIComponent(imdbId) +
+                '?external_source=imdb_id' +
+                '&language=ru-RU';
+
+            log(
+                'поиск по IMDb ID'
+            );
+
+            request(
+                path,
+
+                function (data) {
+                    var results = type === 'tv'
+                        ? data.tv_results
+                        : data.movie_results;
+
+                    if (
+                        Array.isArray(results) &&
+                        results.length &&
+                        results[0].id
+                    ) {
+                        log(
+                            'найдено по IMDb ID'
+                        );
+
+                        results[0].media_type = type;
+
+                        finish(
+                            movie,
+                            results[0],
+                            type
+                        );
+
+                        return;
+                    }
+
+                    searchByTitle(movie, type);
+                },
+
+                function (message) {
+                    log(
+                        'IMDb не сработал, пробуем название. ' +
+                        message
+                    );
+
+                    searchByTitle(movie, type);
+                }
+            );
+        }
+
+        function resolve(movie) {
+            if (!movie) {
+                notify('Отсутствуют данные фильма');
+                return;
+            }
+
+            if (resolving) {
+                notify('Карточка уже загружается');
+                return;
+            }
+
+            var key = movieUid(movie);
+
+            var type = getType(movie);
+
+            var tmdbId = getTmdbId(movie);
+
+            var imdbId = getImdb(movie);
+
+            if (cache[key]) {
+                log('карточка из кеша');
+
+                openCard(
+                    cache[key].card,
+                    cache[key].type
+                );
+
+                return;
+            }
+
+            if (tmdbId) {
+                var nativeCard = {
+                    id: tmdbId,
+
                     media_type: type,
+
+                    title: movieTitle(movie),
+
+                    name: movieTitle(movie),
 
                     original_title:
                         movie.original_title || '',
@@ -1334,95 +1945,254 @@
 
                     vote_average:
                         Number(movie.vote_average || 0)
-                }
-            });
-        } catch (error) {
-            logError(
-                'Ошибка открытия карточки',
-                error
-            );
+                };
 
-            openNativeSearch(movie);
+                finish(
+                    movie,
+                    nativeCard,
+                    type
+                );
+
+                return;
+            }
+
+            resolving = true;
+
+            notify('Ищу карточку фильма в Lampa…');
+
+            if (imdbId) {
+                searchByImdb(
+                    movie,
+                    imdbId,
+                    type
+                );
+
+                return;
+            }
+
+            searchByTitle(movie, type);
         }
+
+        return {
+            resolve: resolve,
+
+            clearCache: function () {
+                cache = Object.create(null);
+            }
+        };
+
+    })();
+
+
+    function openMovie(movie) {
+        KinoMindResolver.resolve(movie);
     }
 
-    /* ==========================================
-       MOVIE ACTIONS
-    ========================================== */
+    /* ==============================
+       РЕЗУЛЬТАТЫ ПОИСКА
+    ============================== */
 
-    function showMovieActions(movie, back) {
-        var items = [
-            {
-                title: 'Открыть в Lampa',
+    function showResults(response) {
+        var movies = response.results || [];
 
-                subtitle: movie.tmdb_id
-                    ? 'Открыть карточку'
-                    : 'Найти по названию',
+        var items = [];
 
-                action: 'open'
-            },
+        movies.forEach(function (movie, index) {
+            var subtitle = [
+                movieType(movie),
+                movieRating(movie)
+            ];
 
-            {
-                title: 'Описание',
-
-                subtitle: escapeHTML(
-                    truncate(
-                        movie.overview ||
-                        'Описание отсутствует',
-                        240
-                    )
-                ),
-
-                action: 'overview'
-            },
-
-            {
-                title: 'Найти похожие',
-
-                subtitle:
-                    'Подобрать похожие фильмы и сериалы',
-
-                action: 'similar'
-            },
-
-            {
-                title: isFavorite(movie)
-                    ? 'Удалить из избранного KinoMind'
-                    : 'Добавить в избранное KinoMind',
-
-                action: 'favorite'
-            },
-
-            {
-                title: isWatched(movie)
-                    ? 'Снять отметку просмотра'
-                    : 'Отметить как просмотренное',
-
-                action: 'watched'
+            if (
+                get('show_reason', true) &&
+                movie.ai_reason
+            ) {
+                subtitle.push(movie.ai_reason);
             }
-        ];
 
-        if (movie.ai_reason) {
-            items.splice(1, 0, {
-                title: 'Почему AI выбрал этот фильм?',
+            if (
+                get('show_genres', true) &&
+                movie.genres &&
+                movie.genres.length
+            ) {
+                subtitle.push(
+                    movie.genres.slice(0, 3).join(', ')
+                );
+            }
 
-                subtitle: escapeHTML(
-                    truncate(
-                        movie.ai_reason,
-                        250
-                    )
+            var favorite = getList('favorites')
+                .indexOf(movieTitle(movie)) >= 0;
+
+            items.push({
+                title: escapeText(
+                    (favorite ? '♥ ' : '') +
+                    movieDescription(movie)
                 ),
 
-                action: 'reason'
+                subtitle: escapeText(
+                    subtitle.join(' • ')
+                ),
+
+                movie: movie,
+
+                index: index
             });
+        });
+
+        if (response.clarification) {
+            items.push({
+                title: 'Уточняющий вопрос',
+                subtitle: escapeText(response.clarification),
+                action: 'clarify'
+            });
+        }
+
+        if (lastQuery) {
+            items.push({
+                title: 'Уточнить запрос',
+                subtitle: escapeText(lastQuery),
+                action: 'edit'
+            });
+        }
+
+        items.push({
+            title: 'Новый поиск',
+            action: 'search'
+        });
+
+        items.push({
+            title: 'Фильтры',
+            action: 'filters'
+        });
+
+        var heading = movies.length
+            ? 'KinoMind • Найдено: ' + movies.length
+            : 'Ничего не найдено';
+
+        if (response.mode === 'identify' && movies.length) {
+            heading = 'Возможно, вы искали';
+        }
+
+        if (response.mode === 'new') {
+            heading = 'Новинки';
+        }
+
+        if (response.mode === 'trending') {
+            heading = 'Популярное';
+        }
+
+        if (response.mode === 'upcoming') {
+            heading = 'Скоро выйдут';
         }
 
         select(
-            escapeHTML(movieTitle(movie)) +
-                ' ' +
-                escapeHTML(movieYear(movie)),
-
+            heading,
             items,
+
+            function (item) {
+                if (item.movie) {
+                    if (get('quick_open', false)) {
+                        openMovie(item.movie);
+                    } else {
+                        movieMenu(item.movie, response);
+                    }
+
+                    return;
+                }
+
+                switch (item.action) {
+                    case 'clarify':
+                        clarifySearch(response.clarification);
+                        break;
+
+                    case 'edit':
+                        searchInput(lastQuery);
+                        break;
+
+                    case 'search':
+                        searchInput('');
+                        break;
+
+                    case 'filters':
+                        filtersMenu();
+                        break;
+                }
+            }
+        );
+    }
+
+    /* ==============================
+       МЕНЮ ФИЛЬМА
+    ============================== */
+
+    function movieMenu(movie, response) {
+        var name = movieTitle(movie);
+
+        var favorite = getList('favorites')
+            .indexOf(name) >= 0;
+
+        var watched = getList('watched')
+            .indexOf(name) >= 0;
+
+        select(
+            movieDescription(movie),
+
+            [
+                {
+                    title: 'Открыть в Lampa',
+
+                    subtitle:
+                        'Перейти к карточке фильма или сериала',
+
+                    action: 'open'
+                },
+                {
+                    title: 'Информация о фильме',
+                    action: 'info'
+                },
+                {
+                    title: 'Почему AI выбрал этот фильм',
+                    subtitle: escapeText(
+                        movie.ai_reason ||
+                        'Объяснение отсутствует'
+                    ),
+                    action: 'info'
+                },
+                {
+                    title: 'Найти похожие',
+                    action: 'similar'
+                },
+                {
+                    title: 'Похожие по сюжету',
+                    action: 'story'
+                },
+                {
+                    title: 'Похожие по атмосфере',
+                    action: 'atmosphere'
+                },
+                {
+                    title: 'Малоизвестные аналоги',
+                    action: 'hidden'
+                },
+                {
+                    title: 'Подобрать похожий сериал',
+                    action: 'series'
+                },
+                {
+                    title: favorite
+                        ? 'Удалить из избранного KinoMind'
+                        : 'Добавить в избранное KinoMind',
+
+                    action: 'favorite'
+                },
+                {
+                    title: watched
+                        ? 'Убрать отметку о просмотре'
+                        : 'Отметить просмотренным',
+
+                    action: 'watched'
+                }
+            ],
 
             function (item) {
                 switch (item.action) {
@@ -1430,653 +2200,491 @@
                         openMovie(movie);
                         break;
 
+                    case 'info':
+                        movieInfo(movie, response);
+                        break;
+
                     case 'similar':
-                        searchSimilar(movie);
+                        similarSearch(movie, 'similar');
+                        break;
+
+                    case 'story':
+                        similarSearch(movie, 'story');
+                        break;
+
+                    case 'atmosphere':
+                        similarSearch(movie, 'atmosphere');
+                        break;
+
+                    case 'hidden':
+                        similarSearch(movie, 'hidden');
+                        break;
+
+                    case 'series':
+                        similarSearch(movie, 'series');
                         break;
 
                     case 'favorite':
-                        toggleFavorite(movie);
-                        showMovieActions(movie, back);
+                        if (favorite) {
+                            removeFromList('favorites', name);
+                            notify('Удалено из избранного');
+                        } else {
+                            addToList('favorites', name, 50);
+                            notify('Добавлено в избранное');
+                        }
+
+                        movieMenu(movie, response);
                         break;
 
                     case 'watched':
-                        toggleWatched(movie);
-                        showMovieActions(movie, back);
-                        break;
+                        if (watched) {
+                            removeFromList('watched', name);
+                            notify('Отметка удалена');
+                        } else {
+                            addToList('watched', name, 500);
+                            notify('Отмечено просмотренным');
+                        }
 
-                    case 'overview':
-                        showMovieText(
-                            movie,
-                            'Описание',
-                            movie.overview,
-                            back
-                        );
-                        break;
-
-                    case 'reason':
-                        showMovieText(
-                            movie,
-                            'Анализ KinoMind AI',
-                            movie.ai_reason,
-                            back
-                        );
+                        movieMenu(movie, response);
                         break;
                 }
             },
 
-            back
-        );
-    }
-
-    function showMovieText(movie, title, text, back) {
-        select(
-            title,
-
-            [
-                {
-                    title: escapeHTML(movieTitle(movie)),
-
-                    subtitle: escapeHTML(
-                        text || 'Информация отсутствует'
-                    )
-                },
-                {
-                    title: 'Назад'
-                }
-            ],
-
             function () {
-                showMovieActions(movie, back);
-            },
-
-            function () {
-                showMovieActions(movie, back);
+                showResults(response);
             }
         );
     }
 
-    /* ==========================================
-       SEARCH RESULTS
-    ========================================== */
+    function movieInfo(movie, response) {
+        var items = [];
 
-    function showResults(results, title, back) {
-        if (!Array.isArray(results) || !results.length) {
-            notify('Ничего не найдено');
-            return;
+        items.push({
+            title: escapeText(movieDescription(movie)),
+
+            subtitle: escapeText(
+                movieType(movie) +
+                ' • ' +
+                movieRating(movie)
+            )
+        });
+
+        if (movie.original_title) {
+            items.push({
+                title: 'Оригинальное название',
+                subtitle: escapeText(movie.original_title)
+            });
         }
 
-        var items = results.map(
-            function (movie, index) {
+        items.push({
+            title: 'Описание',
 
-                var prefix = '';
+            subtitle: escapeText(
+                movie.overview ||
+                'Описание отсутствует'
+            )
+        });
 
-                if (isFavorite(movie)) {
-                    prefix += '★ ';
-                }
+        if (movie.ai_reason) {
+            items.push({
+                title: 'Объяснение KinoMind AI',
+                subtitle: escapeText(movie.ai_reason)
+            });
+        }
 
-                if (isWatched(movie)) {
-                    prefix += '✓ ';
-                }
+        if (movie.genres && movie.genres.length) {
+            items.push({
+                title: 'Жанры',
+                subtitle: escapeText(movie.genres.join(', '))
+            });
+        }
 
-                var description = movieSubtitle(movie);
+        if (movie.release_date) {
+            items.push({
+                title: 'Дата выхода',
+                subtitle: escapeText(movie.release_date)
+            });
+        }
 
-                if (movie.ai_reason) {
-                    description +=
-                        ' — ' +
-                        truncate(movie.ai_reason, 130);
-                }
+        if (movie.imdb_id) {
+            items.push({
+                title: 'IMDb',
+                subtitle: escapeText(movie.imdb_id)
+            });
+        }
 
-                return {
-                    title:
-                        prefix +
-                        (index + 1) +
-                        '. ' +
-                        escapeHTML(movieTitle(movie)),
+        if (movie.tmdb_id) {
+            items.push({
+                title: 'TMDB',
+                subtitle: escapeText(movie.tmdb_id)
+            });
+        }
 
-                    subtitle: escapeHTML(description),
+        if (movie.source) {
+            items.push({
+                title: 'Источник информации',
+                subtitle: escapeText(movie.source)
+            });
+        }
 
-                    movie: movie
-                };
-            }
-        );
+        function close() {
+            movieMenu(movie, response);
+        }
 
         select(
-            title + ' · ' + results.length,
-
+            'Информация',
             items,
-
-            function (item) {
-                showMovieActions(
-                    item.movie,
-
-                    function () {
-                        showResults(
-                            results,
-                            title,
-                            back
-                        );
-                    }
-                );
-            },
-
-            back || mainMenu
+            close,
+            close
         );
     }
 
-    /* ==========================================
-       AI SEARCH
-    ========================================== */
+    /* ==============================
+       ПОХОЖИЕ ФИЛЬМЫ
+    ============================== */
 
-    function searchPayload(query, mode) {
-        var favorites = getArray('favorites');
+    function similarSearch(movie, type) {
+        var name = movieDescription(movie);
 
-        var payload = {
-            query: String(query || '').substring(0, 1500),
+        var prompts = {
+            similar:
+                'Подбери фильмы и сериалы похожие на ' +
+                name + '.',
 
-            mode: mode || 'auto',
+            story:
+                'Подбери произведения с максимально похожим сюжетом на ' +
+                name + '.',
 
-            media_type: mediaType(),
+            atmosphere:
+                'Подбери фильмы с похожей атмосферой, настроением ' +
+                'и визуальным стилем как у ' + name + '.',
 
-            limit: resultLimit(),
+            hidden:
+                'Найди качественные малоизвестные аналоги ' +
+                name + '.',
 
-            favorites: [],
-
-            excluded: []
+            series:
+                'Подбери только сериалы, похожие на ' +
+                name + '.'
         };
 
-        if (
-            enabled('use_favorites', true) ||
-            mode === 'personal'
-        ) {
-            payload.favorites = favorites
-                .slice(0, 50)
-                .map(function (movie) {
-                    return movieTitle(movie)
-                        .substring(0, 300);
-                });
-        }
+        var query = prompts[type] || prompts.similar;
 
-        if (enabled('exclude_watched', true)) {
-            payload.excluded = watchedIds()
-                .slice(0, 500);
-        }
-
-        var rating = Number(
-            get('min_rating', 0)
-        );
-
-        var yearFrom = parseInt(
-            get('year_from', 0),
-            10
-        );
-
-        var yearTo = parseInt(
-            get('year_to', 0),
-            10
-        );
-
-        if (rating > 0 && rating <= 10) {
-            payload.min_rating = rating;
-        }
-
-        if (yearFrom >= 1888) {
-            payload.year_from = yearFrom;
-        }
-
-        if (yearTo >= 1888) {
-            payload.year_to = yearTo;
-        }
-
-        return payload;
-    }
-
-    function searchTitle(mode) {
-        var names = {
-            auto: 'Результаты AI-поиска',
-            new: 'Новинки',
-            trending: 'Популярное',
-            upcoming: 'Скоро выйдут',
-            random: 'Случайная подборка',
-            similar: 'Похожие фильмы',
-            personal: 'Рекомендации для вас'
-        };
-
-        return names[mode] || names.auto;
-    }
-
-    function runSearch(query, mode) {
-        if (STATE.loading) {
-            notify('Поиск уже выполняется');
-            return;
-        }
-
-        query = String(query || '').trim();
-
-        mode = mode || 'auto';
-
-        if (!query && mode === 'auto') {
-            notify('Введите описание фильма');
-            return;
-        }
-
-        if (
-            mode === 'personal' &&
-            !getArray('favorites').length
-        ) {
-            notify(
-                'Сначала добавьте фильмы в избранное KinoMind'
-            );
-
-            return;
-        }
-
-        var payload = searchPayload(
-            query,
-            mode
-        );
-
-        if (
-            payload.year_from &&
-            payload.year_to &&
-            payload.year_from > payload.year_to
-        ) {
-            notify('Проверьте диапазон годов');
-            return;
-        }
-
-        STATE.lastQuery = query;
-
-        if (query) {
-            saveHistory(query, mode);
-        }
-
-        showLoader();
-
-        log('Запуск поиска. Режим: ' + mode);
-
-        STATE.currentRequest = api(
-            '/api/search',
-
-            payload,
-
-            function (response) {
-                hideLoader();
-
-                if (
-                    !response ||
-                    !Array.isArray(response.results)
-                ) {
-                    notify('Сервер вернул некорректные данные');
-                    return;
-                }
-
-                var results = response.results.filter(
-                    function (item) {
-                        return (
-                            item &&
-                            typeof item === 'object'
-                        );
-                    }
-                );
-
-                STATE.lastResults = results;
-
-                log(
-                    'Получено результатов: ' +
-                    results.length
-                );
-
-                if (
-                    response.warnings &&
-                    response.warnings.length
-                ) {
-                    log(
-                        'Предупреждения сервера',
-                        response.warnings
-                    );
-                }
-
-                if (!results.length) {
-                    if (response.clarification) {
-                        showClarification(
-                            query,
-                            String(response.clarification)
-                        );
-                    } else {
-                        showNoResults(query, mode);
-                    }
-
-                    return;
-                }
-
-                showResults(
-                    results,
-                    searchTitle(mode),
-                    mainMenu
-                );
-            },
-
-            function (message) {
-                hideLoader();
-
-                STATE.lastError = String(message);
-
-                logError(
-                    'Ошибка поиска',
-                    message
-                );
-
-                showConnectionError(message);
-            }
-        );
-    }
-
-    function searchInput() {
-        input(
-            'Опишите фильм, сериал или сцену',
-
-            '',
-
-            function (query) {
-                if (query) {
-                    runSearch(query, 'auto');
-                }
-            }
-        );
-    }
-
-    function searchSimilar(movie) {
-        var query =
-            'Найди фильмы или сериалы, похожие на «' +
-            movieTitle(movie) +
-            '»';
-
-        if (movieYear(movie)) {
-            query += ' ' + movieYear(movie) + ' года';
-        }
+        query += ' Исключи оригинал из результатов.';
 
         if (movie.overview) {
-            query +=
-                '. Сюжет: ' +
-                truncate(movie.overview, 500);
+            query += ' Описание оригинала: ' +
+                movie.overview.substring(0, 700);
         }
 
-        runSearch(query, 'similar');
+        search(query.substring(0, 1500), 'similar');
     }
 
-    function showClarification(query, question) {
-        select(
-            'Уточнение KinoMind AI',
+    /* ==============================
+       БЫСТРЫЕ ПОДБОРКИ
+    ============================== */
 
-            [
-                {
-                    title: escapeHTML(question),
-                    subtitle: 'Дополнить описание',
-                    action: 'edit'
-                },
-                {
-                    title: 'Вернуться в меню',
-                    action: 'back'
-                }
-            ],
-
-            function (item) {
-                if (item.action === 'edit') {
-                    input(
-                        'Уточните описание',
-                        query,
-
-                        function (value) {
-                            if (value) {
-                                runSearch(value, 'auto');
-                            }
-                        }
-                    );
-                } else {
-                    mainMenu();
-                }
-            },
-
-            mainMenu
-        );
-    }
-
-    function showNoResults(query, mode) {
-        select(
-            'Ничего не найдено',
-
-            [
-                {
-                    title: 'Изменить описание',
-                    subtitle: escapeHTML(query),
-                    action: 'edit'
-                },
-                {
-                    title: 'Сбросить фильтры и повторить',
-                    action: 'reset'
-                },
-                {
-                    title: 'Главное меню',
-                    action: 'back'
-                }
-            ],
-
-            function (item) {
-                if (item.action === 'edit') {
-                    input(
-                        'Описание фильма',
-
-                        query,
-
-                        function (value) {
-                            if (value) {
-                                runSearch(value, 'auto');
-                            }
-                        }
-                    );
-                } else if (item.action === 'reset') {
-                    resetFilters();
-
-                    runSearch(query, mode);
-                } else {
-                    mainMenu();
-                }
-            },
-
-            mainMenu
-        );
-    }
-
-    /* ==========================================
-       QUICK COLLECTIONS
-    ========================================== */
-
-    function quickCollections() {
-        var collections = [
+    function quickMenu() {
+        var categories = [
             {
-                title: 'Фантастика и космос',
-                query: 'Научная фантастика о космосе и других планетах'
+                title: 'На вечер',
+                query: 'Увлекательные фильмы для вечернего просмотра'
             },
             {
-                title: 'Фильмы с неожиданной концовкой',
-                query: 'Фильмы с неожиданной развязкой и сюжетными поворотами'
+                title: 'Для всей семьи',
+                query: 'Добрые фильмы для семейного просмотра с детьми'
             },
             {
-                title: 'Психологические триллеры',
-                query: 'Напряжённые психологические триллеры'
+                title: 'Для двоих',
+                query: 'Романтические фильмы для просмотра вдвоём'
+            },
+            {
+                title: 'Комедии',
+                query: 'Действительно смешные и лёгкие комедии'
+            },
+            {
+                title: 'Научная фантастика',
+                query: 'Интеллектуальная научная фантастика'
+            },
+            {
+                title: 'Космос',
+                query: 'Исследование космоса и неизвестных планет'
             },
             {
                 title: 'Путешествия во времени',
-                query: 'Фильмы о путешествиях во времени и временных петлях'
+                query: 'Временные петли и путешествия во времени'
+            },
+            {
+                title: 'Искусственный интеллект',
+                query: 'Искусственный интеллект, роботы и технологии будущего'
+            },
+            {
+                title: 'Параллельные миры',
+                query: 'Параллельные вселенные и альтернативные реальности'
             },
             {
                 title: 'Постапокалипсис',
                 query: 'Выживание после глобальной катастрофы'
             },
             {
-                title: 'Искусственный интеллект',
-                query: 'Фильмы про искусственный интеллект и разумных роботов'
-            },
-            {
-                title: 'Детективы',
-                query: 'Запутанные детективы с расследованием преступлений'
+                title: 'Выживание',
+                query: 'Выживание людей в экстремальных условиях'
             },
             {
                 title: 'Ужасы',
-                query: 'Атмосферные фильмы ужасов с мистикой'
+                query: 'Страшные атмосферные фильмы ужасов'
             },
             {
-                title: 'Комедии на вечер',
-                query: 'Лёгкие смешные комедии для хорошего настроения'
+                title: 'Мистика',
+                query: 'Мистические фильмы с необъяснимыми событиями'
             },
             {
-                title: 'Семейный просмотр',
-                query: 'Добрые фильмы для всей семьи'
+                title: 'Детективы',
+                query: 'Запутанные детективы с неожиданной развязкой'
             },
             {
-                title: 'На реальных событиях',
-                query: 'Фильмы основанные на реальных событиях'
+                title: 'Психологические триллеры',
+                query: 'Напряжённые психологические триллеры'
             },
             {
-                title: 'Киберпанк',
-                query: 'Киберпанк, технологии будущего и антиутопии'
+                title: 'Неожиданная концовка',
+                query: 'Фильмы с непредсказуемой концовкой без спойлеров'
             },
             {
-                title: 'Выживание',
-                query: 'Фильмы о выживании в экстремальных условиях'
+                title: 'Фильмы со смыслом',
+                query: 'Глубокие философские фильмы'
             },
             {
-                title: 'Исторические фильмы',
-                query: 'Масштабные исторические фильмы и приключения'
+                title: 'Реальные события',
+                query: 'Интересные фильмы на основе реальных событий'
+            },
+            {
+                title: 'Исторические',
+                query: 'Качественные исторические фильмы'
+            },
+            {
+                title: 'Военные',
+                query: 'Военные драмы'
+            },
+            {
+                title: 'Боевики',
+                query: 'Динамичные боевики с интересным сюжетом'
+            },
+            {
+                title: 'Приключения',
+                query: 'Увлекательные приключения и экспедиции'
+            },
+            {
+                title: 'Советское кино',
+                query: 'Лучшие советские фильмы'
+            },
+            {
+                title: 'Российское кино',
+                query: 'Качественные российские фильмы'
             },
             {
                 title: 'Аниме',
-                query: 'Полнометражное аниме и интересные аниме-сериалы'
+                query: 'Полнометражные японские аниме с сильным сюжетом'
             },
             {
-                title: 'Малоизвестные фильмы',
-                query: 'Недооценённые малоизвестные фильмы с интересным сюжетом'
+                title: 'Мультфильмы',
+                query: 'Интересные мультфильмы для всей семьи'
+            },
+            {
+                title: 'Документальные',
+                query: 'Увлекательные документальные фильмы'
+            },
+            {
+                title: 'Скрытые жемчужины',
+                query: 'Отличные малоизвестные фильмы с интересным сюжетом'
             }
         ];
 
         select(
-            'Тематические подборки',
+            'Быстрый подбор',
 
-            collections,
+            categories,
 
             function (item) {
-                runSearch(item.query, 'auto');
-            },
-
-            mainMenu
+                search(item.query, 'auto');
+            }
         );
     }
 
-    /* ==========================================
-       FILTERS
-    ========================================== */
+    /* ==============================
+       ИСТОРИЯ И ИЗБРАННОЕ
+    ============================== */
 
-    function resetFilters() {
-        set('media_type', 'all');
-        set('min_rating', 0);
-        set('year_from', 0);
-        set('year_to', 0);
+    function collectionMenu(key, heading) {
+        var values = getList(key);
+
+        if (!values.length) {
+            notify('Список пока пуст');
+            mainMenu();
+            return;
+        }
+
+        var items = values.map(function (value) {
+            return {
+                title: escapeText(value),
+                value: value
+            };
+        });
+
+        items.push({
+            title: 'Очистить список',
+            action: 'clear'
+        });
+
+        select(
+            heading,
+
+            items,
+
+            function (item) {
+                if (item.action === 'clear') {
+                    confirmClear(
+                        key,
+                        heading,
+                        mainMenu
+                    );
+
+                    return;
+                }
+
+                if (key === 'history') {
+                    search(item.value, 'auto');
+                    return;
+                }
+
+                select(
+                    item.value,
+
+                    [
+                        {
+                            title: 'Найти фильм',
+                            action: 'find'
+                        },
+                        {
+                            title: 'Найти похожие',
+                            action: 'similar'
+                        },
+                        {
+                            title: 'Удалить из списка',
+                            action: 'remove'
+                        }
+                    ],
+
+                    function (action) {
+                        if (action.action === 'find') {
+                            search(item.value, 'auto');
+                        }
+
+                        if (action.action === 'similar') {
+                            search(
+                                'Подбери похожие на ' + item.value,
+                                'similar'
+                            );
+                        }
+
+                        if (action.action === 'remove') {
+                            removeFromList(key, item.value);
+
+                            collectionMenu(key, heading);
+                        }
+                    },
+
+                    function () {
+                        collectionMenu(key, heading);
+                    }
+                );
+            }
+        );
     }
 
-    function selectMediaType(back) {
+    function confirmClear(key, heading, callback) {
         select(
-            'Тип контента',
+            'Очистить список?',
 
             [
                 {
-                    title: 'Фильмы и сериалы',
-                    value: 'all',
-                    selected: mediaType() === 'all'
+                    title: 'Нет',
+                    value: false
                 },
                 {
-                    title: 'Только фильмы',
-                    value: 'movie',
-                    selected: mediaType() === 'movie'
-                },
-                {
-                    title: 'Только сериалы',
-                    value: 'tv',
-                    selected: mediaType() === 'tv'
+                    title: 'Да, очистить',
+                    subtitle: escapeText(heading),
+                    value: true
                 }
             ],
 
             function (item) {
-                set('media_type', item.value);
+                if (item.value) {
+                    clearList(key);
 
-                if (back) {
-                    back();
+                    notify('Список очищен');
                 }
+
+                callback();
             },
 
-            back
+            callback
         );
     }
 
-    function selectRating() {
-        var ratings = [
-            0, 5, 6, 6.5, 7, 7.5, 8, 8.5, 9
-        ];
+    /* ==============================
+       ФИЛЬТРЫ
+    ============================== */
+
+    function mediaLabel() {
+        var labels = {
+            all: 'Фильмы и сериалы',
+            movie: 'Только фильмы',
+            tv: 'Только сериалы'
+        };
+
+        return labels[get('media_type', 'all')] ||
+            labels.all;
+    }
+
+    function choose(title, key, options, callback) {
+        var current = get(key, null);
+
+        var items = options.map(function (option) {
+            return {
+                title: String(option[0]),
+                value: option[1],
+                selected: current === option[1]
+            };
+        });
 
         select(
-            'Минимальный рейтинг',
+            title,
 
-            ratings.map(function (rating) {
-                return {
-                    title: rating
-                        ? 'От ' + rating
-                        : 'Любой рейтинг',
-
-                    value: rating,
-
-                    selected:
-                        Number(get('min_rating', 0)) === rating
-                };
-            }),
+            items,
 
             function (item) {
-                set('min_rating', item.value);
+                set(key, item.value);
 
-                filtersMenu();
+                callback();
             },
 
-            filtersMenu
+            callback
         );
     }
 
-    function selectYear(key, title) {
-        input(
-            title,
+    function yearOptions() {
+        var years = [
+            ['Без ограничений', 0]
+        ];
 
-            String(get(key, 0) || ''),
+        var current = new Date().getFullYear();
 
-            function (value) {
-                if (!value || value === '0') {
-                    set(key, 0);
-                    filtersMenu();
-                    return;
-                }
+        for (var year = current + 3; year >= 1900; year--) {
+            years.push([year, year]);
+        }
 
-                var year = Number(value);
-
-                if (
-                    !Number.isInteger(year) ||
-                    year < 1888 ||
-                    year > new Date().getFullYear() + 20
-                ) {
-                    notify('Некорректный год');
-                    return;
-                }
-
-                set(key, year);
-
-                filtersMenu();
-            }
-        );
+        return years;
     }
 
     function filtersMenu() {
@@ -2086,39 +2694,41 @@
             [
                 {
                     title: 'Тип контента',
-                    subtitle: mediaName(mediaType()),
+                    subtitle: mediaLabel(),
                     action: 'type'
                 },
-
-                {
-                    title: 'Минимальный рейтинг',
-                    subtitle: String(
-                        get('min_rating', 0) || 'Любой'
-                    ),
-                    action: 'rating'
-                },
-
                 {
                     title: 'Год выпуска от',
                     subtitle: String(
-                        get('year_from', 0) || 'Любой'
+                        get('year_from', 0) || 'Без ограничений'
                     ),
                     action: 'from'
                 },
-
                 {
                     title: 'Год выпуска до',
                     subtitle: String(
-                        get('year_to', 0) || 'Любой'
+                        get('year_to', 0) || 'Без ограничений'
                     ),
                     action: 'to'
                 },
-
+                {
+                    title: 'Минимальный рейтинг',
+                    subtitle: String(
+                        get('min_rating', 0) || 'Без ограничений'
+                    ),
+                    action: 'rating'
+                },
+                {
+                    title: 'Исключать просмотренные',
+                    subtitle: toggleLabel(
+                        get('hide_watched', false)
+                    ),
+                    action: 'watched'
+                },
                 {
                     title: 'Сбросить фильтры',
                     action: 'reset'
                 },
-
                 {
                     title: 'Начать поиск',
                     action: 'search'
@@ -2128,487 +2738,254 @@
             function (item) {
                 switch (item.action) {
                     case 'type':
-                        selectMediaType(filtersMenu);
-                        break;
+                        choose(
+                            'Тип контента',
+                            'media_type',
 
-                    case 'rating':
-                        selectRating();
+                            [
+                                ['Фильмы и сериалы', 'all'],
+                                ['Только фильмы', 'movie'],
+                                ['Только сериалы', 'tv']
+                            ],
+
+                            filtersMenu
+                        );
                         break;
 
                     case 'from':
-                        selectYear(
+                        choose(
+                            'Год выпуска от',
                             'year_from',
-                            'Начальный год'
+                            yearOptions(),
+                            filtersMenu
                         );
                         break;
 
                     case 'to':
-                        selectYear(
+                        choose(
+                            'Год выпуска до',
                             'year_to',
-                            'Конечный год'
+                            yearOptions(),
+                            filtersMenu
                         );
                         break;
 
+                    case 'rating':
+                        choose(
+                            'Минимальный рейтинг',
+                            'min_rating',
+
+                            [
+                                ['Без ограничений', 0],
+                                ['4.0', 4],
+                                ['5.0', 5],
+                                ['5.5', 5.5],
+                                ['6.0', 6],
+                                ['6.5', 6.5],
+                                ['7.0', 7],
+                                ['7.5', 7.5],
+                                ['8.0', 8],
+                                ['8.5', 8.5],
+                                ['9.0', 9]
+                            ],
+
+                            filtersMenu
+                        );
+                        break;
+
+                    case 'watched':
+                        set(
+                            'hide_watched',
+                            !get('hide_watched', false)
+                        );
+
+                        filtersMenu();
+                        break;
+
                     case 'reset':
-                        resetFilters();
+                        set('media_type', 'all');
+                        set('year_from', 0);
+                        set('year_to', 0);
+                        set('min_rating', 0);
+                        set('hide_watched', false);
+
                         notify('Фильтры сброшены');
+
                         filtersMenu();
                         break;
 
                     case 'search':
-                        searchInput();
+                        searchInput(lastQuery);
                         break;
                 }
-            },
-
-            mainMenu
+            }
         );
     }
 
-    /* ==========================================
-       CONNECTION SETTINGS
-    ========================================== */
+    /* ==============================
+       ДИАГНОСТИКА СЕРВЕРА
+    ============================== */
 
-    function remotePlaceholder() {
-        select(
-            'Подключение через интернет',
+    function checkServer() {
+        showLoader('Проверяем соединение…');
 
-            [
-                {
-                    title: 'Функция находится в разработке',
+        api(
+            '/api/status',
+            null,
 
-                    subtitle:
-                        'Удалённое подключение появится ' +
-                        'в следующих версиях KinoMind AI.'
-                },
-                {
-                    title: 'Сейчас доступна домашняя сеть',
+            function (data) {
+                hideLoader();
 
-                    subtitle:
-                        'Обработка запросов выполняется локально'
-                },
-                {
-                    title: 'Назад'
-                }
-            ],
+                var ollama = data.ollama || {};
+                var catalog = data.catalog || {};
+                var background = data.background || {};
+                var sources = data.sources || {};
 
-            connectionMenu,
+                var total = Number(catalog.total || 0);
+                var indexed = Number(catalog.indexed || 0);
 
-            connectionMenu
-        );
-    }
+                var progress = total > 0
+                    ? Math.round(indexed / total * 100)
+                    : 0;
 
-    function connectionMenu() {
-        var bridgeStatus = 'Не обнаружен';
+                select(
+                    'Состояние KinoMind',
 
-        if (KinoMindConnection.connected()) {
-            bridgeStatus = 'Подключён';
-        } else if (KinoMindConnection.detected()) {
-            bridgeStatus = 'Откройте окно расширения';
-        }
-
-        select(
-            'Подключение KinoMind AI',
-
-            [
-                {
-                    title: 'Локальная сеть',
-                    subtitle: 'Основной режим',
-                    selected: true,
-                    action: 'local'
-                },
-
-                {
-                    title: 'KinoMind Bridge',
-                    subtitle: bridgeStatus,
-                    action: 'bridge'
-                },
-
-                {
-                    title: 'Адрес локального сервера',
-
-                    subtitle:
-                        KinoMindConnection.isLampaWebsite()
-                            ? 'Выбирается в окне Bridge'
-                            : escapeHTML(server()),
-
-                    action: 'server'
-                },
-
-                {
-                    title: 'Проверить подключение',
-                    subtitle: 'Сервер, Ollama и каталог',
-                    action: 'check'
-                },
-
-                {
-                    title: '🔒 Через интернет',
-                    subtitle: 'Скоро · В разработке',
-                    action: 'remote'
-                }
-            ],
-
-            function (item) {
-                switch (item.action) {
-                    case 'local':
-                        notify('Локальный режим активен');
-                        break;
-
-                    case 'bridge':
-                        KinoMindConnection.ping();
-
-                        setTimeout(function () {
-                            notify(
-                                KinoMindConnection.connected()
-                                    ? 'Bridge подключён'
-                                    : 'Нажмите на значок KinoMind Bridge в Chrome'
-                            );
-                        }, 500);
-
-                        break;
-
-                    case 'server':
-                        if (KinoMindConnection.isLampaWebsite()) {
-                            notify(
-                                'Измените адрес в окне расширения Chrome'
-                            );
-                        } else {
-                            changeServer();
+                    [
+                        {
+                            title: 'Сервер',
+                            subtitle: 'Подключён'
+                        },
+                        {
+                            title: 'Версия сервера',
+                            subtitle: escapeText(data.version)
+                        },
+                        {
+                            title: 'Ollama',
+                            subtitle: ollama.connected
+                                ? 'Подключена'
+                                : 'Недоступна'
+                        },
+                        {
+                            title: 'Основная модель',
+                            subtitle: escapeText(
+                                (ollama.model || 'Неизвестно') +
+                                (ollama.model_available
+                                    ? ' • Установлена'
+                                    : ' • Не установлена')
+                            )
+                        },
+                        {
+                            title: 'Модель эмбеддингов',
+                            subtitle: escapeText(
+                                (ollama.embedding_model || 'Неизвестно') +
+                                (ollama.embedding_available
+                                    ? ' • Установлена'
+                                    : ' • Не установлена')
+                            )
+                        },
+                        {
+                            title: 'Всего карточек',
+                            subtitle: String(total)
+                        },
+                        {
+                            title: 'Фильмов',
+                            subtitle: String(catalog.movies || 0)
+                        },
+                        {
+                            title: 'Сериалов',
+                            subtitle: String(catalog.series || 0)
+                        },
+                        {
+                            title: 'Векторная индексация',
+                            subtitle: indexed + ' / ' +
+                                total + ' • ' + progress + '%'
+                        },
+                        {
+                            title: 'Индексация',
+                            subtitle: background.indexing
+                                ? 'Выполняется'
+                                : 'Ожидание'
+                        },
+                        {
+                            title: 'Обновление каталога',
+                            subtitle: background.updating
+                                ? 'Выполняется'
+                                : 'Ожидание'
+                        },
+                        {
+                            title: 'Последнее обновление',
+                            subtitle: escapeText(
+                                data.last_update || 'Нет данных'
+                            )
+                        },
+                        {
+                            title: 'Cinemeta',
+                            subtitle: toggleLabel(sources.cinemeta)
+                        },
+                        {
+                            title: 'TVMaze',
+                            subtitle: toggleLabel(sources.tvmaze)
+                        },
+                        {
+                            title: 'TMDB',
+                            subtitle: toggleLabel(sources.tmdb)
+                        },
+                        {
+                            title: 'Автоматическое обновление',
+                            subtitle: toggleLabel(
+                                data.automatic_updates
+                            )
+                        },
+                        {
+                            title: 'Последняя фоновая ошибка',
+                            subtitle: escapeText(
+                                background.last_error || 'Нет'
+                            )
                         }
+                    ],
 
-                        break;
-
-                    case 'check':
-                        diagnostics();
-                        break;
-
-                    case 'remote':
-                        remotePlaceholder();
-                        break;
-                }
+                    settingsMenu,
+                    settingsMenu
+                );
             },
 
-            settingsMenu
+            function (message) {
+                hideLoader();
+
+                notify(message);
+
+                settingsMenu();
+            }
         );
     }
 
-    function changeServer() {
+    /* ==============================
+       НАСТРОЙКИ
+    ============================== */
+
+    function editServer() {
         input(
-            'Локальный сервер',
+            'Адрес сервера KinoMind',
 
             server(),
 
             function (value) {
                 value = value.replace(/\/+$/, '');
 
-                if (!validLocalServer(value)) {
-                    notify('Адрес не входит в список локальных серверов');
+                if (
+                    !/^https?:\/\/[a-z0-9.-]+(:\d{1,5})?$/i.test(value)
+                ) {
+                    notify('Некорректный адрес сервера');
+
+                    settingsMenu();
+
                     return;
                 }
 
                 set('server', value);
 
-                notify('Адрес сохранён');
-            }
-        );
-    }
-
-    function showConnectionError(message) {
-        select(
-            'Ошибка подключения',
-
-            [
-                {
-                    title: 'KinoMind AI',
-
-                    subtitle: escapeHTML(
-                        String(
-                            message ||
-                            'Сервер недоступен'
-                        )
-                    ),
-
-                    action: 'back'
-                },
-
-                {
-                    title: 'Проверить соединение',
-                    action: 'check'
-                },
-
-                {
-                    title: 'Настройки подключения',
-                    action: 'settings'
-                },
-
-                {
-                    title: 'Вернуться в меню',
-                    action: 'back'
-                }
-            ],
-
-            function (item) {
-                if (item.action === 'check') {
-                    diagnostics();
-                } else if (item.action === 'settings') {
-                    connectionMenu();
-                } else {
-                    mainMenu();
-                }
-            },
-
-            mainMenu
-        );
-    }
-
-    /* ==========================================
-       DIAGNOSTICS
-    ========================================== */
-
-    function diagnostics() {
-        notify('Проверка подключения KinoMind AI');
-
-        api(
-            '/api/status',
-
-            null,
-
-            function (data) {
-                if (
-                    !data ||
-                    !data.ollama ||
-                    !data.catalog
-                ) {
-                    showConnectionError(
-                        'Некорректный ответ /api/status'
-                    );
-
-                    return;
-                }
-
-                STATE.lastStatus = data;
-
-                var ollama = data.ollama;
-                var catalog = data.catalog;
-                var background = data.background || {};
-
-                var total = Number(catalog.total || 0);
-                var indexed = Number(catalog.indexed || 0);
-
-                var percent = total
-                    ? Math.round(indexed / total * 100)
-                    : 0;
-
-                var items = [
-                    {
-                        title: 'Сервер',
-                        subtitle: 'Подключён'
-                    },
-
-                    {
-                        title: 'Способ подключения',
-
-                        subtitle:
-                            KinoMindConnection.isLampaWebsite()
-                                ? 'KinoMind Bridge'
-                                : 'Локальный API'
-                    },
-
-                    {
-                        title: 'Версия Bridge',
-
-                        subtitle: escapeHTML(
-                            KinoMindConnection.version() ||
-                            'Не используется'
-                        )
-                    },
-
-                    {
-                        title: 'Ollama',
-
-                        subtitle: ollama.connected
-                            ? 'Подключена'
-                            : 'Недоступна'
-                    },
-
-                    {
-                        title: 'Языковая модель',
-
-                        subtitle: escapeHTML(
-                            ollama.model ||
-                            'Не определена'
-                        )
-                    },
-
-                    {
-                        title: 'Наличие модели',
-
-                        subtitle: ollama.model_available
-                            ? 'Установлена'
-                            : 'Не найдена'
-                    },
-
-                    {
-                        title: 'Эмбеддинги',
-
-                        subtitle: escapeHTML(
-                            ollama.embedding_model ||
-                            'Не определены'
-                        )
-                    },
-
-                    {
-                        title: 'Модель эмбеддингов',
-
-                        subtitle:
-                            ollama.embedding_available
-                                ? 'Установлена'
-                                : 'Не найдена'
-                    },
-
-                    {
-                        title: 'Семантический поиск',
-
-                        subtitle: data.semantic
-                            ? 'Включён'
-                            : 'Выключен'
-                    },
-
-                    {
-                        title: 'Всего карточек',
-                        subtitle: String(total)
-                    },
-
-                    {
-                        title: 'Фильмов',
-
-                        subtitle: String(
-                            Number(catalog.movies || 0)
-                        )
-                    },
-
-                    {
-                        title: 'Сериалов',
-
-                        subtitle: String(
-                            Number(catalog.series || 0)
-                        )
-                    },
-
-                    {
-                        title: 'Проиндексировано',
-
-                        subtitle:
-                            indexed +
-                            ' из ' +
-                            total +
-                            ' · ' +
-                            percent +
-                            '%'
-                    },
-
-                    {
-                        title: 'Индексация',
-
-                        subtitle: background.indexing
-                            ? 'Выполняется'
-                            : 'Ожидание'
-                    },
-
-                    {
-                        title: 'Обновление каталога',
-
-                        subtitle: background.updating
-                            ? 'Выполняется'
-                            : 'Ожидание'
-                    },
-
-                    {
-                        title: 'Автоматическое обновление',
-
-                        subtitle: data.automatic_updates
-                            ? 'Включено'
-                            : 'Выключено'
-                    },
-
-                    {
-                        title: 'Последнее обновление',
-
-                        subtitle: data.last_update
-                            ? new Date(
-                                data.last_update
-                            ).toLocaleString('ru-RU')
-                            : 'Нет данных'
-                    },
-
-                    {
-                        title: 'Версия сервера',
-
-                        subtitle: escapeHTML(
-                            data.version || '—'
-                        )
-                    },
-
-                    {
-                        title: 'Версия плагина',
-                        subtitle: PLUGIN.version
-                    },
-
-                    {
-                        title: 'Вернуться',
-                        action: 'back'
-                    }
-                ];
-
-                select(
-                    'Диагностика KinoMind AI',
-
-                    items,
-
-                    function () {
-                        connectionMenu();
-                    },
-
-                    connectionMenu
-                );
-            },
-
-            function (message) {
-                logError(
-                    'Ошибка диагностики',
-                    message
-                );
-
-                showConnectionError(message);
-            }
-        );
-    }
-
-    /* ==========================================
-       USER SETTINGS
-    ========================================== */
-
-    function limitMenu() {
-        var values = [5, 8, 10, 12, 15, 20, 25, 30];
-
-        select(
-            'Количество результатов',
-
-            values.map(function (value) {
-                return {
-                    title: String(value),
-
-                    subtitle:
-                        'С учётом ограничения сервера',
-
-                    value: value,
-
-                    selected: resultLimit() === value
-                };
-            }),
-
-            function (item) {
-                set('limit', item.value);
+                notify('Адрес сервера сохранён');
 
                 settingsMenu();
             },
@@ -2617,493 +2994,760 @@
         );
     }
 
-    function toggleSetting(key, fallback) {
-        set(
-            key,
-            !enabled(key, fallback)
-        );
+    function resetSettings() {
+        set('server', PLUGIN.server);
+        set('limit', 12);
+        set('media_type', 'all');
+        set('year_from', 0);
+        set('year_to', 0);
+        set('min_rating', 0);
+        set('show_reason', true);
+        set('show_genres', true);
+        set('save_history', true);
+        set('hide_watched', false);
+        set('quick_open', false);
+        set('animations', true);
+        set('card_button', true);
+
+        notify('Настройки сброшены');
 
         settingsMenu();
     }
 
-    function settingText(key, fallback) {
-        return enabled(key, fallback)
-            ? 'Включено'
-            : 'Выключено';
-    }
-
     function settingsMenu() {
         select(
-            'Настройки KinoMind AI',
+            'KinoMind AI • Настройки',
 
             [
                 {
-                    title: 'Подключение',
-
-                    subtitle:
-                        KinoMindConnection.connected()
-                            ? 'Локальная сеть · Bridge подключён'
-                            : 'Локальная сеть',
-
-                    action: 'connection'
+                    title: 'Адрес сервера',
+                    subtitle: escapeText(server()),
+                    action: 'server'
                 },
-
                 {
-                    title: 'Диагностика',
-                    subtitle: 'Состояние сервера и нейросети',
-                    action: 'diagnostics'
+                    title: 'Проверить соединение',
+                    subtitle: 'Ollama, модели и состояние каталога',
+                    action: 'status'
                 },
-
-                {
-                    title: 'Тип контента',
-                    subtitle: mediaName(mediaType()),
-                    action: 'type'
-                },
-
                 {
                     title: 'Количество результатов',
-                    subtitle: String(resultLimit()),
+                    subtitle: String(get('limit', 12)),
                     action: 'limit'
                 },
-
                 {
-                    title: 'Фильтры',
-                    subtitle: 'Год, рейтинг и тип контента',
-                    action: 'filters'
-                },
-
-                {
-                    title: 'Исключать просмотренное',
-
-                    subtitle: settingText(
-                        'exclude_watched',
-                        true
+                    title: 'Показывать объяснения AI',
+                    subtitle: toggleLabel(
+                        get('show_reason', true)
                     ),
-
-                    action: 'watched'
+                    action: 'reason'
                 },
-
                 {
-                    title: 'Учитывать избранное',
-
-                    subtitle: settingText(
-                        'use_favorites',
-                        true
+                    title: 'Показывать жанры',
+                    subtitle: toggleLabel(
+                        get('show_genres', true)
                     ),
-
-                    action: 'favorites'
+                    action: 'genres'
                 },
-
                 {
-                    title: 'Сохранять историю поиска',
-
-                    subtitle: settingText(
-                        'save_history',
-                        true
+                    title: 'Сразу открывать карточку',
+                    subtitle: toggleLabel(
+                        get('quick_open', false)
                     ),
-
+                    action: 'quick'
+                },
+                {
+                    title: 'Кнопка AI в карточке фильма',
+                    subtitle: toggleLabel(
+                        get('card_button', true)
+                    ),
+                    action: 'button'
+                },
+                {
+                    title: 'Анимация загрузки',
+                    subtitle: toggleLabel(
+                        get('animations', true)
+                    ),
+                    action: 'animations'
+                },
+                {
+                    title: 'Сохранять историю',
+                    subtitle: toggleLabel(
+                        get('save_history', true)
+                    ),
                     action: 'history'
                 },
-
                 {
-                    title: 'Очистить историю поиска',
-
-                    subtitle:
-                        getArray('history').length +
-                        ' записей',
-
+                    title: 'Исключать просмотренные',
+                    subtitle: toggleLabel(
+                        get('hide_watched', false)
+                    ),
+                    action: 'watched'
+                },
+                {
+                    title: 'Очистить историю запросов',
                     action: 'clear_history'
                 },
-
                 {
-                    title: 'Очистить отметки просмотра',
-
-                    subtitle:
-                        watchedIds().length +
-                        ' записей',
-
+                    title: 'Очистить избранное KinoMind',
+                    action: 'clear_favorites'
+                },
+                {
+                    title: 'Очистить просмотренные',
                     action: 'clear_watched'
                 },
-
                 {
-                    title: '🔒 Подключение через интернет',
-                    subtitle: 'В разработке',
-                    action: 'remote'
+                    title: 'Сбросить настройки',
+                    action: 'reset'
                 },
-
                 {
                     title: 'О плагине',
-                    subtitle: PLUGIN.version,
+                    subtitle: 'KinoMind AI • ' + PLUGIN.version,
                     action: 'about'
                 }
             ],
 
             function (item) {
                 switch (item.action) {
-                    case 'connection':
-                        connectionMenu();
-                        break;
+                    case 'server':
+                        editServer();
+                        return;
 
-                    case 'diagnostics':
-                        diagnostics();
-                        break;
-
-                    case 'type':
-                        selectMediaType(settingsMenu);
-                        break;
+                    case 'status':
+                        checkServer();
+                        return;
 
                     case 'limit':
-                        limitMenu();
-                        break;
+                        choose(
+                            'Количество результатов',
+                            'limit',
 
-                    case 'filters':
-                        filtersMenu();
-                        break;
+                            [
+                                ['5', 5],
+                                ['8', 8],
+                                ['10', 10],
+                                ['12', 12],
+                                ['15', 15],
+                                ['20', 20],
+                                ['25', 25],
+                                ['30', 30]
+                            ],
 
-                    case 'watched':
-                        toggleSetting(
-                            'exclude_watched',
-                            true
+                            settingsMenu
+                        );
+                        return;
+
+                    case 'reason':
+                        set(
+                            'show_reason',
+                            !get('show_reason', true)
                         );
                         break;
 
-                    case 'favorites':
-                        toggleSetting(
-                            'use_favorites',
-                            true
+                    case 'genres':
+                        set(
+                            'show_genres',
+                            !get('show_genres', true)
+                        );
+                        break;
+
+                    case 'quick':
+                        set(
+                            'quick_open',
+                            !get('quick_open', false)
+                        );
+                        break;
+
+                    case 'button':
+                        set(
+                            'card_button',
+                            !get('card_button', true)
+                        );
+
+                        notify(
+                            'Изменение применится при открытии карточки'
+                        );
+                        break;
+
+                    case 'animations':
+                        set(
+                            'animations',
+                            !get('animations', true)
                         );
                         break;
 
                     case 'history':
-                        toggleSetting(
+                        set(
                             'save_history',
-                            true
+                            !get('save_history', true)
+                        );
+                        break;
+
+                    case 'watched':
+                        set(
+                            'hide_watched',
+                            !get('hide_watched', false)
                         );
                         break;
 
                     case 'clear_history':
-                        set('history', []);
-                        notify('История очищена');
-                        settingsMenu();
-                        break;
+                        confirmClear(
+                            'history',
+                            'История запросов',
+                            settingsMenu
+                        );
+                        return;
+
+                    case 'clear_favorites':
+                        confirmClear(
+                            'favorites',
+                            'Избранное KinoMind',
+                            settingsMenu
+                        );
+                        return;
 
                     case 'clear_watched':
-                        set('watched', []);
-                        notify('Отметки просмотра удалены');
-                        settingsMenu();
-                        break;
+                        confirmClear(
+                            'watched',
+                            'Просмотренные',
+                            settingsMenu
+                        );
+                        return;
 
-                    case 'remote':
-                        remotePlaceholder();
-                        break;
+                    case 'reset':
+                        resetSettings();
+                        return;
 
                     case 'about':
                         aboutMenu();
-                        break;
+                        return;
                 }
-            },
 
-            mainMenu
+                settingsMenu();
+            }
         );
     }
 
     function aboutMenu() {
         select(
-            'О KinoMind AI',
+            'KinoMind AI',
 
             [
                 {
-                    title: 'KinoMind AI',
+                    title: 'Версия плагина',
                     subtitle: PLUGIN.version
                 },
-
-                {
-                    title: 'Редакция',
-                    subtitle: 'Local Edition'
-                },
-
                 {
                     title: 'Искусственный интеллект',
-                    subtitle: 'Ollama · Локальная обработка'
+                    subtitle: 'Локальная Ollama'
                 },
-
                 {
-                    title: 'Семантический поиск',
-                    subtitle: 'BGE-M3'
+                    title: 'Поисковый движок',
+                    subtitle: 'Hybrid Search • FTS5 • Embeddings'
                 },
-
                 {
-                    title: 'База данных',
-                    subtitle: 'SQLite · FTS5'
+                    title: 'Источники',
+                    subtitle: 'Cinemeta • TVMaze • TMDB'
                 },
-
-                {
-                    title: 'Источники данных',
-                    subtitle: 'Cinemeta · TVMaze'
-                },
-
                 {
                     title: 'TVMaze',
-                    subtitle: 'www.tvmaze.com · CC BY-SA'
+                    subtitle: 'www.tvmaze.com • CC BY-SA'
                 },
-
                 {
-                    title: 'Репозиторий',
-                    subtitle: PLUGIN.repository
+                    title: 'TMDB',
+                    subtitle:
+                        'This product uses the TMDB API but is not ' +
+                        'endorsed or certified by TMDB.'
                 }
             ],
 
             settingsMenu,
-
             settingsMenu
         );
     }
 
-    /* ==========================================
-       MAIN MENU
-    ========================================== */
+    /* ==============================
+       ГЛАВНОЕ МЕНЮ
+    ============================== */
 
     function mainMenu() {
-        var items = [
-            {
-                title: 'Поиск по описанию',
+        if (loading) {
+            select(
+                'Выполняется поиск',
 
-                subtitle:
-                    'Опишите сюжет, сцену или вспомните детали фильма',
+                [
+                    {
+                        title: 'Отменить поиск',
+                        action: 'cancel'
+                    }
+                ],
 
-                action: 'search'
-            },
+                cancelSearch,
+                backToMenu
+            );
 
-            {
-                title: 'Новинки',
-
-                subtitle:
-                    'Последние доступные премьеры из каталога',
-
-                action: 'new'
-            },
-
-            {
-                title: 'Популярное',
-
-                subtitle: 'Что сейчас смотрят',
-
-                action: 'trending'
-            },
-
-            {
-                title: 'Скоро выйдут',
-
-                subtitle:
-                    'Предстоящие премьеры из доступных источников',
-
-                action: 'upcoming'
-            },
-
-            {
-                title: 'Что посмотреть?',
-
-                subtitle: 'Случайная подборка',
-
-                action: 'random'
-            },
-
-            {
-                title: 'Рекомендации для вас',
-
-                subtitle:
-                    'На основе избранного KinoMind',
-
-                action: 'personal'
-            },
-
-            {
-                title: 'Найти похожий фильм',
-
-                subtitle:
-                    'Введите название понравившегося фильма',
-
-                action: 'similar'
-            },
-
-            {
-                title: 'Тематические подборки',
-
-                subtitle:
-                    'Фантастика, триллеры, детективы и другие темы',
-
-                action: 'collections'
-            },
-
-            {
-                title: 'Фильтры',
-
-                subtitle: mediaName(mediaType()),
-
-                action: 'filters'
-            },
-
-            {
-                title: 'История поиска',
-
-                subtitle:
-                    getArray('history').length +
-                    ' запросов',
-
-                action: 'history'
-            },
-
-            {
-                title: 'Избранное KinoMind',
-
-                subtitle:
-                    getArray('favorites').length +
-                    ' карточек',
-
-                action: 'favorites'
-            },
-
-            {
-                title: 'Настройки',
-
-                subtitle:
-                    'Подключение и параметры поиска',
-
-                action: 'settings'
-            },
-
-            {
-                title: 'Диагностика подключения',
-
-                subtitle:
-                    KinoMindConnection.connected()
-                        ? 'Bridge подключён'
-                        : 'Проверить сервер',
-
-                action: 'diagnostics'
-            }
-        ];
-
-        if (STATE.lastResults.length) {
-            items.splice(1, 0, {
-                title: 'Последние результаты',
-
-                subtitle:
-                    STATE.lastResults.length +
-                    ' карточек',
-
-                action: 'last'
-            });
+            return;
         }
 
         select(
-            'KinoMind AI',
+            '✦ KinoMind AI',
 
-            items,
+            [
+                {
+                    title: 'Поиск по описанию',
+                    subtitle: 'Опишите фильм, сериал или отдельную сцену',
+                    action: 'search'
+                },
+                {
+                    title: 'Новинки',
+                    subtitle: 'Последние релизы из доступного каталога',
+                    action: 'new'
+                },
+                {
+                    title: 'Сейчас популярно',
+                    subtitle: 'Актуальные подборки',
+                    action: 'trending'
+                },
+                {
+                    title: 'Скоро выйдут',
+                    subtitle: 'Предстоящие премьеры',
+                    action: 'upcoming'
+                },
+                {
+                    title: 'Специально для вас',
+                    subtitle: 'Рекомендации по избранному KinoMind',
+                    action: 'personal'
+                },
+                {
+                    title: 'Быстрый подбор',
+                    subtitle: 'Жанры, настроение и тематика',
+                    action: 'quick'
+                },
+                {
+                    title: 'Удиви меня',
+                    subtitle: 'Случайная подборка из каталога',
+                    action: 'random'
+                },
+                {
+                    title: 'Фильтры',
+                    subtitle: mediaLabel(),
+                    action: 'filters'
+                },
+                {
+                    title: 'Избранное KinoMind',
+                    subtitle: 'Сохранено: ' +
+                        getList('favorites').length,
+                    action: 'favorites'
+                },
+                {
+                    title: 'Просмотренные',
+                    subtitle: 'Отмечено: ' +
+                        getList('watched').length,
+                    action: 'watched'
+                },
+                {
+                    title: 'История запросов',
+                    subtitle: 'Запросов: ' +
+                        getList('history').length,
+                    action: 'history'
+                },
+                {
+                    title: 'Последние результаты',
+                    subtitle: lastResults
+                        ? 'Найдено: ' + lastResults.total_results
+                        : 'Нет результатов',
+                    action: 'last'
+                },
+                {
+                    title: 'Настройки',
+                    subtitle: 'KinoMind AI ' + PLUGIN.version,
+                    action: 'settings'
+                }
+            ],
 
             function (item) {
                 switch (item.action) {
                     case 'search':
-                        searchInput();
+                        searchInput('');
                         break;
 
                     case 'new':
-                        runSearch('', 'new');
-                        break;
-
                     case 'trending':
-                        runSearch('', 'trending');
-                        break;
-
                     case 'upcoming':
-                        runSearch('', 'upcoming');
-                        break;
-
                     case 'random':
-                        runSearch('', 'random');
-                        break;
-
                     case 'personal':
-                        runSearch('', 'personal');
+                        search('', item.action);
                         break;
 
-                    case 'similar':
-                        input(
-                            'Название фильма или сериала',
-
-                            '',
-
-                            function (value) {
-                                if (value) {
-                                    runSearch(
-                                        'Похожие фильмы на ' + value,
-                                        'similar'
-                                    );
-                                }
-                            }
-                        );
-                        break;
-
-                    case 'collections':
-                        quickCollections();
+                    case 'quick':
+                        quickMenu();
                         break;
 
                     case 'filters':
                         filtersMenu();
                         break;
 
-                    case 'history':
-                        showHistory();
+                    case 'favorites':
+                        collectionMenu(
+                            'favorites',
+                            'Избранное KinoMind'
+                        );
                         break;
 
-                    case 'favorites':
-                        showFavorites();
+                    case 'watched':
+                        collectionMenu(
+                            'watched',
+                            'Просмотренные'
+                        );
+                        break;
+
+                    case 'history':
+                        collectionMenu(
+                            'history',
+                            'История запросов'
+                        );
+                        break;
+
+                    case 'last':
+                        if (lastResults) {
+                            showResults(lastResults);
+                        } else {
+                            notify('Поиск ещё не выполнялся');
+                            mainMenu();
+                        }
                         break;
 
                     case 'settings':
                         settingsMenu();
                         break;
-
-                    case 'diagnostics':
-                        diagnostics();
-                        break;
-
-                    case 'last':
-                        showResults(
-                            STATE.lastResults,
-                            'Последние результаты',
-                            mainMenu
-                        );
-                        break;
                 }
+            },
+
+            backToMenu
+        );
+    }
+
+    /* ==============================
+       ИНТЕГРАЦИЯ В КАРТОЧКУ LAMPA
+       Зависит от версии Lampa
+    ============================== */
+
+    function cardMenu(movie) {
+        select(
+            'KinoMind • ' + movieDescription(movie),
+
+            [
+                {
+                    title: 'Найти похожие фильмы',
+                    action: 'similar'
+                },
+                {
+                    title: 'Похожие по сюжету',
+                    action: 'story'
+                },
+                {
+                    title: 'Похожие по атмосфере',
+                    action: 'atmosphere'
+                },
+                {
+                    title: 'Малоизвестные аналоги',
+                    action: 'hidden'
+                },
+                {
+                    title: 'Похожие сериалы',
+                    action: 'series'
+                },
+                {
+                    title: 'Собственное пожелание',
+                    action: 'custom'
+                },
+                {
+                    title: 'Добавить в избранное KinoMind',
+                    action: 'favorite'
+                },
+                {
+                    title: 'Отметить просмотренным',
+                    action: 'watched'
+                }
+            ],
+
+            function (item) {
+                if (item.action === 'custom') {
+                    input(
+                        'Что именно подобрать?',
+                        '',
+
+                        function (text) {
+                            search(
+                                'На основе фильма ' +
+                                movieDescription(movie) +
+                                '. ' + text,
+                                'similar'
+                            );
+                        },
+
+                        function () {
+                            cardMenu(movie);
+                        }
+                    );
+
+                    return;
+                }
+
+                if (item.action === 'favorite') {
+                    addToList(
+                        'favorites',
+                        movieTitle(movie),
+                        50
+                    );
+
+                    notify('Добавлено в избранное KinoMind');
+
+                    cardMenu(movie);
+
+                    return;
+                }
+
+                if (item.action === 'watched') {
+                    addToList(
+                        'watched',
+                        movieTitle(movie),
+                        500
+                    );
+
+                    notify('Отмечено просмотренным');
+
+                    cardMenu(movie);
+
+                    return;
+                }
+
+                similarSearch(movie, item.action);
+            },
+
+            function () {
+                Lampa.Controller.toggle('full_start');
             }
         );
     }
 
-    /* ==========================================
-       LAMPA SIDEBAR
-    ========================================== */
+    function registerCardButton() {
+        Lampa.Listener.follow('full', function (event) {
+            if (event.type !== 'complite' &&
+                event.type !== 'complete') {
+                return;
+            }
 
-    function installMenu() {
-        if ($('.kinomind-menu').length) {
-            STATE.menuInstalled = true;
-            return true;
+            if (!get('card_button', true)) return;
+
+            try {
+                var movie = event.data && event.data.movie
+                    ? event.data.movie
+                    : null;
+
+                if (!movie) return;
+
+                var activity = Lampa.Activity.active();
+
+                if (!activity || !activity.activity) return;
+
+                var root = activity.activity.render();
+
+                if (!root || !root.find) return;
+
+                if (root.find('.kinomind-ai-button').length) {
+                    return;
+                }
+
+                var target = root.find(
+                    '.full-start-new__buttons,' +
+                    '.full-start__buttons'
+                ).first();
+
+                if (!target.length) return;
+
+                var button = $(
+                    '<div class="full-start__button ' +
+                        'selector kinomind-ai-button">' +
+                        ICON +
+                        '<span>AI</span>' +
+                    '</div>'
+                );
+
+                button.on('hover:enter', function () {
+                    cardMenu(movie);
+                });
+
+                target.append(button);
+
+            } catch (error) {
+                console.log(
+                    'KinoMind: ошибка интеграции карточки',
+                    error
+                );
+            }
+        });
+    }
+
+    /* ==============================
+       НАТИВНЫЕ НАСТРОЙКИ LAMPA
+    ============================== */
+
+    function registerSettings() {
+        if (!Lampa.SettingsApi) return;
+
+        try {
+            Lampa.SettingsApi.addComponent({
+                component: 'kinomind',
+                name: 'KinoMind AI',
+                icon: ICON
+            });
+
+            Lampa.SettingsApi.addParam({
+                component: 'kinomind',
+
+                param: {
+                    name: 'kinomind_connection_mode',
+                    type: 'button'
+                },
+
+                field: {
+                    name: 'Режим подключения',
+
+                    description:
+                        'Локальная сеть или подключение через интернет'
+                },
+
+                onChange: function () {
+                    KinoMindConnection.showModes();
+                }
+            });
+
+            Lampa.SettingsApi.addParam({
+                component: 'kinomind',
+
+                param: {
+                    name: 'kinomind_diagnostics',
+                    type: 'button'
+                },
+
+                field: {
+                    name: 'Диагностика подключения',
+
+                    description:
+                        'Проверить сервер, Ollama и каталог'
+                },
+
+                onChange: function () {
+                    KinoMindConnection.diagnostics();
+                }
+            });
+
+            Lampa.SettingsApi.addParam({
+                component: 'kinomind',
+
+                param: {
+                    name: 'kinomind_remote_placeholder',
+                    type: 'button'
+                },
+
+                field: {
+                    name: '🔒 Подключение через интернет',
+
+                    description:
+                        'Скоро · Функция находится в разработке'
+                },
+
+                onChange: function () {
+                    KinoMindConnection.remotePlaceholder();
+                }
+            });
+
+            Lampa.SettingsApi.addParam({
+                component: 'kinomind',
+
+                param: {
+                    name: 'kinomind_server',
+                    type: 'input',
+                    values: '',
+                    default: PLUGIN.server
+                },
+
+                field: {
+                    name: 'Адрес сервера KinoMind',
+                    description: 'Например: http://192.168.1.100:8090'
+                }
+            });
+
+            Lampa.SettingsApi.addParam({
+                component: 'kinomind',
+
+                param: {
+                    name: 'kinomind_limit',
+                    type: 'select',
+
+                    values: {
+                        '5': '5',
+                        '8': '8',
+                        '10': '10',
+                        '12': '12',
+                        '15': '15',
+                        '20': '20',
+                        '30': '30'
+                    },
+
+                    default: '12'
+                },
+
+                field: {
+                    name: 'Количество результатов',
+                    description: 'Максимальное количество фильмов'
+                }
+            });
+
+            Lampa.SettingsApi.addParam({
+                component: 'kinomind',
+
+                param: {
+                    name: 'kinomind_media_type',
+                    type: 'select',
+
+                    values: {
+                        all: 'Фильмы и сериалы',
+                        movie: 'Фильмы',
+                        tv: 'Сериалы'
+                    },
+
+                    default: 'all'
+                },
+
+                field: {
+                    name: 'Тип контента'
+                }
+            });
+
+        } catch (error) {
+            console.log(
+                'KinoMind: ошибка регистрации настроек',
+                error
+            );
         }
+    }
 
-        var list = $('.menu .menu__list').first();
+    /* ==============================
+       ИНИЦИАЛИЗАЦИЯ
+    ============================== */
 
-        if (!list.length) {
-            list = $('.menu__list').first();
-        }
+    function addMenuButton() {
+        if ($('.kinomind-menu').length) return true;
 
-        if (!list.length) {
-            return false;
-        }
+        var menu = $('.menu .menu__list').first();
 
-        var menu = $(
+        if (!menu.length) return false;
+
+        var button = $(
             '<li class="menu__item selector kinomind-menu">' +
                 '<div class="menu__ico">' +
-                    icon() +
+                    ICON +
                 '</div>' +
                 '<div class="menu__text">' +
                     'KinoMind AI' +
@@ -3111,465 +3755,96 @@
             '</li>'
         );
 
-        menu.on('hover:enter', function () {
+        button.on('hover:enter', function () {
             mainMenu();
         });
 
-        var firstItem = list
-            .find('.menu__item')
-            .first();
+        var searchButton = menu.find(
+            '[data-action="search"]'
+        ).first();
 
-        if (firstItem.length) {
-            firstItem.after(menu);
+        if (searchButton.length) {
+            searchButton.after(button);
         } else {
-            list.append(menu);
+            var first = menu.children().first();
+
+            if (first.length) {
+                first.after(button);
+            } else {
+                menu.append(button);
+            }
         }
-
-        STATE.menuInstalled = true;
-
-        log('Пункт меню установлен');
 
         return true;
     }
 
-    /* ==========================================
-       MOVIE CARD INTEGRATION
-    ========================================== */
+    function startPlugin() {
+        if (started) return;
 
-    function installCardButton(event) {
-        try {
-            if (
-                !event ||
-                !event.data ||
-                !event.data.movie
-            ) {
-                return;
-            }
+        started = true;
 
-            var movie = event.data.movie;
-
-            var container;
-
-            if (
-                event.object &&
-                typeof event.object.activity === 'object' &&
-                event.object.activity.render
-            ) {
-                container = event.object.activity
-                    .render()
-                    .find(
-                        '.full-start-new__buttons,' +
-                        '.full-start__buttons'
-                    )
-                    .first();
-            }
-
-            if (!container || !container.length) {
-                container = $(
-                    '.full-start-new__buttons:visible,' +
-                    '.full-start__buttons:visible'
-                ).first();
-            }
-
-            if (!container.length) {
-                return;
-            }
-
-            if (container.find('.kinomind-card-button').length) {
-                return;
-            }
-
-            var button = $(
-                '<div class="' +
-                    'full-start__button ' +
-                    'selector ' +
-                    'kinomind-card-button' +
-                '">' +
-
-                    icon() +
-
-                    '<span>KinoMind AI</span>' +
-
-                '</div>'
-            );
-
-            button.on('hover:enter', function () {
-                select(
-                    'KinoMind AI',
-
-                    [
-                        {
-                            title: 'Найти похожие',
-                            action: 'similar'
-                        },
-
-                        {
-                            title: isFavorite(movie)
-                                ? 'Удалить из избранного KinoMind'
-                                : 'Добавить в избранное KinoMind',
-
-                            action: 'favorite'
-                        },
-
-                        {
-                            title: isWatched(movie)
-                                ? 'Снять отметку просмотра'
-                                : 'Отметить просмотренным',
-
-                            action: 'watched'
-                        },
-
-                        {
-                            title: 'Открыть KinoMind AI',
-                            action: 'menu'
-                        }
-                    ],
-
-                    function (item) {
-                        switch (item.action) {
-                            case 'similar':
-                                searchSimilar(movie);
-                                break;
-
-                            case 'favorite':
-                                toggleFavorite(movie);
-                                break;
-
-                            case 'watched':
-                                toggleWatched(movie);
-                                break;
-
-                            case 'menu':
-                                mainMenu();
-                                break;
-                        }
-                    }
-                );
-            });
-
-            container.append(button);
-
-            log('Кнопка добавлена в карточку');
-        } catch (error) {
-            logError(
-                'Ошибка интеграции карточки',
-                error
+        if (!$('#kinomind-style').length) {
+            $('head').append(
+                '<style id="kinomind-style">' +
+                    STYLE +
+                '</style>'
             );
         }
-    }
 
-    function registerCardListener() {
-        if (
-            !Lampa.Listener ||
-            !Lampa.Listener.follow
-        ) {
-            return;
+        if (!addMenuButton()) {
+            var attempts = 0;
+
+            var timer = setInterval(function () {
+                attempts++;
+
+                if (addMenuButton() || attempts >= 30) {
+                    clearInterval(timer);
+                }
+            }, 500);
         }
 
-        Lampa.Listener.follow(
-            'full',
+        registerSettings();
+        registerCardButton();
+
+        document.addEventListener(
+            'keydown',
 
             function (event) {
+                if (!loading) return;
+
+                var code = event.keyCode || event.which;
+
                 if (
-                    event &&
-                    (
-                        event.type === 'complite' ||
-                        event.type === 'complete'
-                    )
+                    code === 27 ||
+                    code === 10009 ||
+                    code === 461 ||
+                    code === 8
                 ) {
-                    setTimeout(function () {
-                        installCardButton(event);
-                    }, 300);
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+
+                    cancelSearch();
                 }
-            }
+            },
+
+            true
+        );
+
+        console.log(
+            '[KinoMind AI]',
+            PLUGIN.version,
+            'Плагин загружен'
         );
     }
 
-    /* ==========================================
-       LAMPA SETTINGS API
-    ========================================== */
-
-    function addSettingsButton(
-        name,
-        title,
-        description,
-        callback
-    ) {
-        Lampa.SettingsApi.addParam({
-            component: 'kinomind',
-
-            param: {
-                name: name,
-                type: 'button'
-            },
-
-            field: {
-                name: title,
-                description: description
-            },
-
-            onChange: function () {
-                callback();
+    if (window.appready) {
+        startPlugin();
+    } else {
+        Lampa.Listener.follow('app', function (event) {
+            if (event.type === 'ready') {
+                startPlugin();
             }
         });
     }
-
-    function registerSettings() {
-        if (STATE.settingsInstalled) {
-            return;
-        }
-
-        if (
-            !Lampa.SettingsApi ||
-            !Lampa.SettingsApi.addComponent ||
-            !Lampa.SettingsApi.addParam
-        ) {
-            log('SettingsApi недоступен');
-            return;
-        }
-
-        try {
-            Lampa.SettingsApi.addComponent({
-                component: 'kinomind',
-                name: 'KinoMind AI',
-                icon: icon()
-            });
-
-            addSettingsButton(
-                'kinomind_open',
-                'Открыть KinoMind AI',
-                'Интеллектуальный поиск фильмов и сериалов',
-                mainMenu
-            );
-
-            addSettingsButton(
-                'kinomind_connection_mode',
-                'Режим подключения',
-                'Домашняя сеть и KinoMind Bridge',
-                connectionMenu
-            );
-
-            addSettingsButton(
-                'kinomind_diagnostics',
-                'Диагностика подключения',
-                'Проверить сервер, Ollama и каталог',
-                diagnostics
-            );
-
-            addSettingsButton(
-                'kinomind_preferences',
-                'Настройки поиска',
-                'Фильтры, история и персонализация',
-                settingsMenu
-            );
-
-            addSettingsButton(
-                'kinomind_filters',
-                'Фильтры',
-                'Тип контента, год и рейтинг',
-                filtersMenu
-            );
-
-            addSettingsButton(
-                'kinomind_history_open',
-                'История поиска',
-                'Ранее выполненные запросы',
-                showHistory
-            );
-
-            addSettingsButton(
-                'kinomind_favorites_open',
-                'Избранное KinoMind',
-                'Сохранённые фильмы и сериалы',
-                showFavorites
-            );
-
-            addSettingsButton(
-                'kinomind_remote_placeholder',
-                '🔒 Подключение через интернет',
-                'Скоро · Функция находится в разработке',
-                remotePlaceholder
-            );
-
-            addSettingsButton(
-                'kinomind_about',
-                'О плагине',
-                'KinoMind AI ' + PLUGIN.version,
-                aboutMenu
-            );
-
-            STATE.settingsInstalled = true;
-
-            log('Настройки зарегистрированы');
-        } catch (error) {
-            logError(
-                'Ошибка регистрации настроек',
-                error
-            );
-        }
-    }
-
-    /* ==========================================
-       PUBLIC DIAGNOSTICS
-    ========================================== */
-
-    window.KinoMindDiagnostics = function () {
-        diagnostics();
-    };
-
-    window.KinoMindConnectionSettings = function () {
-        connectionMenu();
-    };
-
-    window.KinoMindAI = {
-        version: PLUGIN.version,
-
-        open: function () {
-            mainMenu();
-        },
-
-        search: function (query) {
-            runSearch(
-                String(query || ''),
-                'auto'
-            );
-        },
-
-        diagnostics: function () {
-            diagnostics();
-        },
-
-        settings: function () {
-            settingsMenu();
-        },
-
-        status: function () {
-            return {
-                version: PLUGIN.version,
-                initialized: STATE.initialized,
-                loading: STATE.loading,
-                menu: STATE.menuInstalled,
-                settings: STATE.settingsInstalled,
-
-                bridgeDetected:
-                    KinoMindConnection.detected(),
-
-                bridgeConnected:
-                    KinoMindConnection.connected(),
-
-                bridgeVersion:
-                    KinoMindConnection.version(),
-
-                origin: window.location.origin,
-
-                lastError: STATE.lastError
-            };
-        }
-    };
-
-    /* ==========================================
-       INITIALIZATION
-    ========================================== */
-
-    function initialize() {
-        if (STATE.initialized) {
-            return;
-        }
-
-        if (
-            !window.Lampa ||
-            !window.$ ||
-            !Lampa.Storage ||
-            !Lampa.Select
-        ) {
-            setTimeout(initialize, 500);
-            return;
-        }
-
-        STATE.initialized = true;
-
-        log(
-            PLUGIN.version +
-            ' Плагин загружен'
-        );
-
-        log(
-            'Origin: ' +
-            window.location.origin
-        );
-
-        log(
-            'Режим подключения: ' +
-            (
-                KinoMindConnection.isLampaWebsite()
-                    ? 'KinoMind Bridge'
-                    : 'Local'
-            )
-        );
-
-        installStyles();
-
-        registerSettings();
-
-        registerCardListener();
-
-        KinoMindConnection.ping();
-
-        var attempts = 0;
-
-        if (!installMenu()) {
-            var menuTimer = setInterval(
-                function () {
-                    attempts++;
-
-                    if (
-                        installMenu() ||
-                        attempts >= 40
-                    ) {
-                        clearInterval(menuTimer);
-                    }
-                },
-                500
-            );
-        }
-
-        setTimeout(function () {
-            KinoMindConnection.ping();
-        }, 2000);
-
-        log('Инициализация завершена');
-    }
-
-    function boot() {
-        if (
-            !window.Lampa ||
-            !Lampa.Listener
-        ) {
-            setTimeout(boot, 500);
-            return;
-        }
-
-        if (window.appready) {
-            initialize();
-            return;
-        }
-
-        Lampa.Listener.follow(
-            'app',
-
-            function (event) {
-                if (
-                    event &&
-                    event.type === 'ready'
-                ) {
-                    initialize();
-                }
-            }
-        );
-
-        setTimeout(initialize, 2000);
-    }
-
-    boot();
 
 })();
