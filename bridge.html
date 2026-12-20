@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+
+    <meta
+        name="viewport"
+        content="width=device-width, initial-scale=1"
+    >
+
+    <title>KinoMind Bridge</title>
+
+    <link rel="stylesheet" href="bridge.css">
+</head>
+
+<body>
+
+    <main class="app">
+
+        <header>
+            <div class="logo">K</div>
+
+            <div>
+                <h1>KinoMind AI</h1>
+                <p>Local Bridge · 1.1.0-beta</p>
+            </div>
+        </header>
+
+        <section class="card">
+
+            <div class="status-line">
+                <span>Сервер</span>
+
+                <span id="server-status" class="badge waiting">
+                    Проверка
+                </span>
+            </div>
+
+            <div class="status-line">
+                <span>Lampa</span>
+
+                <span id="lampa-status" class="badge waiting">
+                    Подключение
+                </span>
+            </div>
+
+            <div class="status-line">
+                <span>Ollama</span>
+
+                <span id="ollama-status" class="badge waiting">
+                    Проверка
+                </span>
+            </div>
+
+        </section>
+
+        <section class="card">
+
+            <h2>Подключение</h2>
+
+            <label for="server">
+                Локальный сервер
+            </label>
+
+            <select id="server">
+                <option value="http://192.168.0.27:8090">
+                    192.168.0.27:8090
+                </option>
+
+                <option value="http://127.0.0.1:8090">
+                    127.0.0.1:8090
+                </option>
+
+                <option value="http://localhost:8090">
+                    localhost:8090
+                </option>
+            </select>
+
+            <button id="check">
+                Проверить подключение
+            </button>
+
+            <button class="disabled" disabled>
+                Через интернет · Скоро
+            </button>
+
+        </section>
+
+        <section class="card">
+
+            <h2>Каталог</h2>
+
+            <div class="statistics">
+
+                <div>
+                    <strong id="movies">—</strong>
+                    <span>Фильмы</span>
+                </div>
+
+                <div>
+                    <strong id="series">—</strong>
+                    <span>Сериалы</span>
+                </div>
+
+                <div>
+                    <strong id="indexed">—</strong>
+                    <span>Индекс</span>
+                </div>
+
+            </div>
+
+        </section>
+
+        <section class="card" id="approval" hidden>
+
+            <h2>Запрос из Lampa</h2>
+
+            <p id="request-text"></p>
+
+            <button id="approve">
+                Разрешить поиск
+            </button>
+
+            <button id="reject" class="secondary">
+                Отклонить
+            </button>
+
+        </section>
+
+        <section class="card">
+
+            <h2>Диагностика</h2>
+
+            <div id="log" class="log">
+                Запуск KinoMind Bridge...
+            </div>
+
+        </section>
+
+        <footer>
+            Локальный режим · Не закрывайте это окно
+        </footer>
+
+    </main>
+
+    <script src="bridge.js"></script>
+
+</body>
+</html>
